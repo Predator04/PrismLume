@@ -9,7 +9,7 @@ PrismLume talks to your bulbs **directly over your local network (UDP)**, so eff
 ## ✨ Features
 
 - **42 effects** — chase, wave, twinkle, meteor, breathe, fire, strobe, gradient, solid, sparkle, heartbeat, lightning, police, rainbow, countdown, SOS, ocean, candy cane, jack-o'-lantern, fireworks, disco, aurora, sunset, movie, pendulum, Larson scanner, confetti, fireflies, comet, color drip, marquee, snake, growing snake, thunderstorm, plasma, snowfall, icicle, fireplace, twinkling star, ornament, and two rainbow-snake variants — synchronized so they travel along your bulb chain.
-- **Party modes** 🎉 — built-in 🎄 Christmas, ❄️ Snow, 🐍 Snakes, and 🎆 Show themes auto-rotate effects and colors every ~20s. **Build your own** in the full-screen Party Builder: pick effects + colors, set the travel order, preview live, and save it as a new one-tap mode. Runs on the server, so it keeps going with the dashboard closed.
+- **Party modes** 🎉 — built-in 🎄 Christmas, ❄️ Snow, 🐍 Snakes, and 🎆 Show themes auto-rotate effects and colors every ~20s. **Build your own** in the full-screen Party Builder: pick effects + colors, set the travel order, preview live, and save it as a new one-tap mode. Runs on the server, so it keeps going with the dashboard closed. Between shows the lights play a short **show-over cue** so people watching can tell one show ended: 🎭 Curtain (a dark wipe across the bulbs, the default), ⬛ Blackout pause, ⚡ Double flash, or None. Set it per theme in **🎛 Party setup**.
 - **Drag-and-drop layout** — arrange bulbs on a canvas to match their real positions; effects travel along the chain.
 - **Click-to-link ordering** — physically jumbled? Click bulbs in the order you want effects to run (1→2→3…).
 - **Presets** — one-tap saved setups (Christmas, Red/White/Blue, All White…).
@@ -186,4 +186,4 @@ docker build -t prismlume .
 
 ## 📜 License
 
-MIT. Free to use, modify, and share.
+MIT (see [LICENSE](LICENSE)). Free to use, modify, and share.

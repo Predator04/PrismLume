@@ -1684,6 +1684,18 @@ function renderPartyEditor(){
     }
     sec.appendChild(palRow);
 
+    // what the lights do between two shows, so people watching know one show ended
+    const trRow = document.createElement('div'); trRow.className = 'chips';
+    const trLbl = document.createElement('span'); trLbl.className = 'muted'; trLbl.textContent = 'Between shows:';
+    const trSel = document.createElement('select');
+    trSel.setAttribute('aria-label', 'Between shows');
+    [['curtain','🎭 Curtain (dark wipe)'], ['blackout','⬛ Blackout pause'], ['flash','⚡ Double flash'], ['none','None (cut straight over)']]
+      .forEach(([v, label]) => { const o = document.createElement('option'); o.value = v; o.textContent = label; trSel.appendChild(o); });
+    trSel.value = cfg.transition || 'curtain';
+    trSel.onchange = async () => { cfg.transition = trSel.value; await saveTheme(name); };
+    trRow.appendChild(trLbl); trRow.appendChild(trSel);
+    sec.appendChild(trRow);
+
     const addRow = document.createElement('div'); addRow.className = 'chips';
     const sel = document.createElement('select');
     sel.innerHTML = '<option value="">+ effect</option>' + ALL_EFFECTS.map(e => `<option>${e}</option>`).join('');
@@ -1698,7 +1710,8 @@ function renderPartyEditor(){
 async function saveTheme(name){
   const cfg = THEMES[name];
   await fetch('/api/party/themes', {method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({name, effects: cfg.effects || [], palettes: cfg.palettes || [], order: cfg.order || []})});
+    body: JSON.stringify({name, effects: cfg.effects || [], palettes: cfg.palettes || [], order: cfg.order || [],
+                          transition: cfg.transition || 'curtain'})});
 }
 async function addThemeItem(name, key, value){
   const cfg = THEMES[name];

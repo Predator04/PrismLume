@@ -273,6 +273,16 @@
     <h2><span class="num">3</span> Discover your bulbs</h2>
     <button id="scanBtn" onclick="scan()">🔍 Scan for bulbs</button>
     <div class="found" id="found"></div>
+    <details id="manualBox" style="margin-top:12px;">
+      <summary style="cursor:pointer;">Bulb not found? Add it by hand</summary>
+      <label>Use this if the bulb is on another subnet/VLAN or the scan is blocked. The <b>Device ID</b> is in the Govee Home app (bulb → ⚙️ → Device Info, looks like <code>AB:CD:12:34:…</code>), and the <b>IP</b> is in your router's client list.</label>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <input type="text" id="manualId" placeholder="Device ID" autocomplete="off" spellcheck="false" style="flex:2; min-width:180px;">
+        <input type="text" id="manualIp" placeholder="192.168.1.50" autocomplete="off" spellcheck="false" style="flex:1; min-width:120px;">
+        <button onclick="addManual()">Add</button>
+      </div>
+      <div id="manualMsg"></div>
+    </details>
   </div>
 
   <div class="done">
@@ -293,24 +303,45 @@ async function scan(){
   btn.disabled = true; btn.textContent = 'Scanning…';
   try{
     const r = await fetch('/api/scan'); const d = await r.json();
-    found = d.found || {};
+    // keep bulbs added by hand; merge in what the scan found
+    Object.entries(d.found || {}).forEach(([dev, b]) => { found[dev] = b; });
     const el = document.getElementById('found');
     if(Object.keys(found).length === 0){
       el.innerHTML = d.error
         ? '<div class="warn">' + esc(d.error) + '</div>'
-        : '<div class="warn">No bulbs found. Make sure LAN Control is on for each bulb and this machine is on the same Wi-Fi, then retry. On Windows, also allow PrismLume through the firewall (UDP port 4002).</div>';
-      document.getElementById('saveBtn').disabled = true;
+        : '<div class="warn">No bulbs found. Make sure LAN Control is on for each bulb and this machine is on the same Wi-Fi, then retry. On Windows, also allow PrismLume through the firewall (UDP port 4002). You can also add a bulb by hand below.</div>';
+      document.getElementById('manualBox').open = true;
     } else {
-      el.innerHTML = Object.values(found).map(b =>
-        `<div class="bulb"><span class="dot"></span><span>${esc(b.name || b.sku)}</span><span class="ip">${esc(b.ip)}</span></div>`
-      ).join('');
-      document.getElementById('saveBtn').disabled = false;
+      renderFound();
     }
+    updateSave();
   }catch(e){
     document.getElementById('found').innerHTML = '<div class="warn">Scan failed — is PrismLume still running? Check that UDP port 4002 is allowed through your firewall, then retry.</div>';
   }finally{
     btn.disabled = false; btn.textContent = '🔍 Scan again';
   }
+}
+function renderFound(){
+  document.getElementById('found').innerHTML = Object.values(found).map(b =>
+    `<div class="bulb"><span class="dot"></span><span>${esc(b.name || b.sku)}</span><span class="ip">${esc(b.ip)}</span></div>`
+  ).join('');
+}
+// Save works with just an API key, just bulbs, or both
+function updateSave(){
+  const hasKey = document.getElementById('apikey').value.trim() !== '';
+  document.getElementById('saveBtn').disabled = !(hasKey || Object.keys(found).length);
+}
+document.getElementById('apikey').addEventListener('input', updateSave);
+function addManual(){
+  const id = document.getElementById('manualId').value.trim();
+  const ip = document.getElementById('manualIp').value.trim();
+  const msg = document.getElementById('manualMsg');
+  const ipOk = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/.test(ip);
+  if(!id || !ipOk){ msg.innerHTML = '<span class="warn">Enter a Device ID and a valid IPv4 address (e.g. 192.168.1.50).</span>'; return; }
+  found[id] = {ip, name: id};
+  document.getElementById('manualId').value = ''; document.getElementById('manualIp').value = '';
+  msg.innerHTML = '<span class="ok">Added — it will be saved with the others.</span>';
+  renderFound(); updateSave();
 }
 async function save(){
   const key = document.getElementById('apikey').value.trim();

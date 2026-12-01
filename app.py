@@ -1,7 +1,7 @@
-"""Govee Bulb Controller — drive William's Giant LED Bulbs (H6008) via the official Govee Developer API.
+"""PrismLume — local LAN controller and light-show engine for Govee bulbs.
 
-No Govee app, no ads. Full control: on/off, brightness, RGB color, color temp,
-plus a custom timed chase across bulbs.
+No Govee app, no ads. Full control over UDP (no cloud rate limit): on/off, brightness,
+RGB color, drag-and-drop layout, effects, party themes, scenes, schedules and sunset automation.
 """
 import os
 import sys
@@ -900,7 +900,7 @@ def _run_chase(devices, colors, step_ms):
 # ---- routes ----
 @app.route("/ping")
 def ping():
-    return jsonify(ping="pong", app="govee-controller", version=VERSION)
+    return jsonify(ping="pong", app="prismlume", version=VERSION)
 
 
 @app.route("/version")
@@ -909,7 +909,7 @@ def version():
         version=VERSION,
         commit="n/a",
         build_date=BUILD_DATE,
-        features=["34 effects", "drag-and-drop layout", "party themes", "presets", "scenes", "schedules", "sunset automation", "zero rate limit", "setup wizard", "per-bulb control", "master all on/off", "edit schedules", "offline bulb indicator"],
+        features=[f"{len(EFFECTS)} effects", "show-over transitions","drag-and-drop layout", "party themes", "presets", "scenes", "schedules", "sunset automation", "zero rate limit", "setup wizard", "per-bulb control", "master all on/off", "edit schedules", "offline bulb indicator"],
     )
 
 
@@ -1233,18 +1233,63 @@ DEFAULT_PARTY_THEMES = {
 }
 
 
+# "show over" cue played between two shows in a party theme, so viewers can tell one ended
+TRANSITIONS = ("curtain", "blackout", "flash", "none")
+DEFAULT_TRANSITION = "curtain"
+
+
+def _stop_effect():
+    with _effect_lock:
+        _effect_stop.set()
+        if _effect_thread and _effect_thread.is_alive():
+            _effect_thread.join(timeout=2)
+
+
+def _play_transition(ips, kind, stop=None):
+    """Short intermission between shows. Returns False if interrupted (party stopped)."""
+    stop = stop or _party_stop
+    if kind not in TRANSITIONS or kind == "none" or not ips:
+        return True
+    _stop_effect()
+    black, white = [0, 0, 0], [255, 255, 255]
+    if kind == "curtain":
+        # dark wipe across the bulbs in show order, then a beat of darkness
+        for ip in ips:
+            lan_color(ip, black)
+            if stop.wait(0.12):
+                return False
+        return not stop.wait(1.2)
+    if kind == "blackout":
+        for ip in ips:
+            lan_color(ip, black)
+        return not stop.wait(1.5)
+    if kind == "flash":
+        # two quick white flashes, like house lights blinking, then dark
+        for col, hold in ((white, 0.25), (black, 0.25), (white, 0.25), (black, 1.0)):
+            for ip in ips:
+                lan_color(ip, col)
+            if stop.wait(hold):
+                return False
+    return True
+
+
 def _party_loop(theme):
     cfg = PARTY_THEMES.get(theme) or PARTY_THEMES.get("random") or {"effects": [], "palettes": []}
     effects = cfg.get("effects") or ["chase", "wave", "twinkle", "disco", "rainbow", "strobe", "fireflies"]
     palettes = cfg.get("palettes") or []
     interval = cfg.get("interval") or (18 if theme == "christmas" else 22)
+    transition = cfg.get("transition", DEFAULT_TRANSITION)
     step_lo = 250 if theme == "christmas" else 150
     step_hi = 650 if theme == "christmas" else 550
+    first = True
     while not _party_stop.is_set():
         ips = _ordered_ips_for_theme(cfg)
         if not ips:
             _party_stop.wait(5)
             continue
+        if not first and not _play_transition(ips, transition):
+            break
+        first = False
         effect = random.choice(effects)
         if palettes:
             colors = list(random.choice(palettes))
@@ -1310,12 +1355,22 @@ def api_party_themes_save():
     order = body.get("order") or []
     if not isinstance(order, list):
         return jsonify(error="order must be a list"), 400
+    prev = PARTY_THEMES.get(name) or {}
     PARTY_THEMES[name] = {"effects": effects, "palettes": palettes, "order": order}
+    # keep settings the caller didn't send (editing chips used to silently drop a theme's interval)
+    for k in ("interval", "transition"):
+        if k in prev:
+            PARTY_THEMES[name][k] = prev[k]
     interval = body.get("interval")
     if interval is not None:
         if not isinstance(interval, (int, float)):
             return jsonify(error="interval must be a number"), 400
-        PARTY_THEMES[name]["interval"] = int(interval)
+        PARTY_THEMES[name]["interval"] = max(3, min(int(interval), 3600))
+    transition = body.get("transition")
+    if transition is not None:
+        if transition not in TRANSITIONS:
+            return jsonify(error=f"transition must be one of {', '.join(TRANSITIONS)}"), 400
+        PARTY_THEMES[name]["transition"] = transition
     _write_json(os.path.join(BASE_DIR, "party.json"), PARTY_THEMES)
     return jsonify(saved=True, name=name)
 
@@ -1626,8 +1681,14 @@ def api_setup():
     if not key and not devices:
         return jsonify(error="api_key or devices is required"), 400
     if devices:
-        clean = {k: v for k, v in devices.items()
-                 if isinstance(k, str) and isinstance(v, str) and v.count(".") == 3}
+        import ipaddress
+        clean = {}
+        for k, v in (devices.items() if isinstance(devices, dict) else []):
+            try:
+                if isinstance(k, str) and k.strip() and isinstance(v, str):
+                    clean[k.strip()] = str(ipaddress.IPv4Address(v.strip()))
+            except ValueError:
+                pass
         if not clean:
             return jsonify(error="devices must be {device_id: ipv4}"), 400
         devices = clean
@@ -1635,8 +1696,11 @@ def api_setup():
         _write_json(os.path.join(cfg_dir, "config.json"), {"api_key": key})
         API_KEY = key
     if devices:
-        _write_json(os.path.join(cfg_dir, "lan_devices.json"), devices)
-        LAN_MAP = devices
+        # merge, don't replace: re-running setup must not drop bulbs added earlier by hand
+        merged = dict(LAN_MAP)
+        merged.update(devices)
+        _write_json(os.path.join(cfg_dir, "lan_devices.json"), merged)
+        LAN_MAP = merged
     if key:
         refresh_names()
     return jsonify(saved=True, api_key=bool(key), bulbs=len(LAN_MAP))
@@ -1982,6 +2046,14 @@ def trigger_scene(name):
 
 @app.route("/")
 def index():
+    """Send people to the right page: setup until a bulb is configured, then the dashboard."""
+    from flask import redirect
+    return redirect("/layout" if LAN_MAP else "/setup")
+
+
+@app.route("/classic")
+def classic():
+    """Legacy cloud-API control page (kept for bulbs without LAN Control)."""
     return render_template_string(INDEX_HTML)
 
 
