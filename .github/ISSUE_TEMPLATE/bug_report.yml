@@ -1,0 +1,48 @@
+name: 🐞 Something isn't working
+description: Lights not responding, a show looks wrong, an error message…
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for reporting! The more detail, the faster it gets fixed.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+      placeholder: I tapped 🎄 Christmas and two bulbs stayed dark…
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: PrismLume version
+      description: Shown next to "Light Layout" at the top of the page (for example v2.24.3).
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How do you run it?
+      options:
+        - Windows app (.exe)
+        - Docker
+        - From source (python app.py)
+    validations:
+      required: true
+  - type: input
+    id: bulbs
+    attributes:
+      label: Bulb model(s)
+      description: For example H6008. It's in the Govee app under the bulb's settings.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Click **Logs** in PrismLume and paste the lines from around when it happened. Remove anything you'd rather keep private.
+      render: text
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else?
+      description: Screenshots, your network setup (VPN, mesh Wi-Fi, VLANs), etc.

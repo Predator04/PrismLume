@@ -44,10 +44,39 @@ jobs:
           # --noconsole: runs as a tray app with no console window (matches PrismLume.spec)
           # --collect-all soundcard: it loads C header files at runtime for Windows audio capture
           pyinstaller --onefile --noconsole --collect-all soundcard --icon icon.ico --add-data "icon.png;assets" --add-data "layout.html;assets" --add-data "setup.html;assets" --add-data "assets;assets" --name PrismLume app.py
+      - name: Checksum
+        shell: bash
+        run: |
+          cd dist && sha256sum PrismLume.exe > PrismLume.exe.sha256 && cat PrismLume.exe.sha256
+      - name: Release notes from CHANGELOG.md
+        shell: bash
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          # the "## [x.y.z]" section for this version, up to the next "## ["
+          awk -v h="## [$v]" 'index($0, h) == 1 {f=1; next} f && index($0, "## [") == 1 {exit} f' CHANGELOG.md > notes.md
+          if [ ! -s notes.md ]; then
+            echo "::warning::No CHANGELOG.md section for $v"
+            echo "Bug fixes and improvements." > notes.md
+          fi
+          sha=$(cut -d' ' -f1 dist/PrismLume.exe.sha256)
+          cat >> notes.md <<EOF
+
+          ---
+          **Download:** \`PrismLume.exe\` below. Already using PrismLume? Click **Update now** in the app's banner.
+          First run: if Windows says *"Windows protected your PC"*, click **More info → Run anyway** (the app isn't code-signed).
+          Docker: \`docker pull ghcr.io/predator04/prismlume:${GITHUB_REF_NAME}\`
+          SHA-256 of PrismLume.exe: \`$sha\`
+          EOF
+          sed -i 's/^          //' notes.md
+          cat notes.md
       - name: Upload to release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65  # v2
         with:
-          files: dist/PrismLume.exe
+          name: PrismLume ${{ github.ref_name }}
+          body_path: notes.md
+          files: |
+            dist/PrismLume.exe
+            dist/PrismLume.exe.sha256
 
   docker:
     needs: test

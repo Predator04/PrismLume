@@ -1,0 +1,102 @@
+# Changelog
+
+What's new in each PrismLume release. The Windows app shows a banner when a new version is out, and **Update now** installs it.
+
+## [Unreleased]
+### Changed
+- On phones, the toolbar is now one row you swipe sideways, so the lights get the whole screen. Before, it wrapped into about ten rows of buttons.
+
+## [2.24.3] - 2026-12-01
+### Changed
+- Lights switched on by hand during the day now stay on for a time you choose in **⚙️ Settings** (15 minutes to 4 hours, default 1 hour, or until sunset), then go off again. This works whether you used PrismLume, the Govee app or the wall switch: PrismLume asks the bulbs once a minute whether they're on.
+
+### Fixed
+- A bulb that dropped off Wi-Fi for a moment was treated as "unplugged and plugged back in" and switched off, even if you had just turned it on. A bulb now has to be gone for about a minute first, and one missed check no longer shows it as offline.
+
+## [2.24.2] - 2026-12-01
+### Fixed
+- Bulbs that are plugged back in during the day (smart bulbs power up ON) are switched off again within about 30 seconds when sunset automation is on. Lights left on across a PrismLume restart are switched off too. A bulb that comes back during a show rejoins it.
+
+## [2.24.1] - 2026-12-01
+### Fixed
+- **Update now** could say "already up to date" for a few minutes after a new release, because GitHub's "latest release" answer lags.
+- Shows send fewer commands to the bulbs by skipping colour changes too small to see.
+- In Docker setups where `ping` can't run, the offline indicator no longer marks every bulb offline.
+- Adding a bulb now checks its address.
+
+### Added
+- `PRISMLUME_NO_BROWSER` and `PRISMLUME_NO_TRAY` start-up options for servers.
+
+## [2.24.0] - 2026-12-01
+### Added
+- **⚙️ Settings:** a fixed port (PrismLume restarts on it), a QR code to open PrismLume on your phone, and allowed host names for custom domains.
+- Tap the colour swatch for **paint mode**, then tap bulbs to paint them (works on phones).
+- `PrismLume.exe --scan` lists bulbs from the command line.
+- Automated tests run on every change and before every release.
+
+### Changed
+- Every save is crash-safe and keeps a backup. A damaged file is set aside and the backup is used. Imports and backups are checked, so bad data can't break the dashboard.
+- The PIN is stored hashed and locks out after repeated wrong guesses. Web pages on other sites can't control your lights.
+- The colour picker and brightness slider no longer flood the network. Start/Stop shows the right state after a reload.
+- The Docker image runs as a regular user.
+
+## [2.23.0] - 2026-12-01
+### Added
+- **🎵 Music Sync:** the lights react to whatever the PC is playing (beats, bass and big moments), with no microphone needed.
+
+## [2.22.0] - 2026-12-01
+### Added
+- Six Christmas shows: 🛷 Sleigh Ride, 🍭 Candy Swirl, 🔮 Snow Globe, 🧚 Fairy Lights, ⭐ Star of Bethlehem and 🔔 Jingle Bells.
+- **Party playlist:** a now-playing bar while a party runs; tap it to see every show, play one now, remove it or add more.
+
+### Changed
+- Each show in a party plays its whole part (the full build-up and drop, the whole stack, every bounce) instead of a fixed 20 seconds.
+- The Christmas theme now includes the Neon Nights shows and seven big multicolour Christmas palettes.
+
+## [2.21.0] - 2026-11-30
+### Added
+- Ten shows that use where each bulb sits on your layout: Ripple, Searchlight, Lava Lamp, DNA, Bounce, Synthwave, Galaxy, Stacker, Glitch and The Drop.
+- Ten colour palettes and two party themes: 🌃 Neon Nights and 🌌 Cosmic.
+
+### Fixed
+- **Update now** restarted the new version with stale settings, so it failed to start ("Failed to load Python DLL").
+
+## [2.20.3] - 2026-11-30
+### Added
+- A **» Lights** pull tab brings back the hidden lights panel.
+
+## [2.20.2] - 2026-11-30
+### Added
+- One-click **Update now** in the update banner, and the version number in the header.
+
+### Changed
+- The Windows app runs in the system tray, with no console window.
+
+## [2.20.1] - 2026-11-30
+### Added
+- A button to hide and show the lights panel.
+
+### Fixed
+- The Party Builder showed half-drawn under the canvas instead of opening full-screen.
+
+## [2.20.0] - 2026-11-30
+### Added
+- A "show over" cue between party shows (curtain, blackout or double flash).
+- Add a bulb by hand on the setup page when the scan can't find it.
+
+### Fixed
+- Security and reliability fixes from a full code review, including stored cross-site scripting, a forgeable PIN cookie and cross-site requests.
+- Sunset automation in time zones where sunset falls after midnight UTC.
+
+[Unreleased]: https://github.com/Predator04/PrismLume/compare/v2.24.3...HEAD
+[2.24.3]: https://github.com/Predator04/PrismLume/releases/tag/v2.24.3
+[2.24.2]: https://github.com/Predator04/PrismLume/releases/tag/v2.24.2
+[2.24.1]: https://github.com/Predator04/PrismLume/releases/tag/v2.24.1
+[2.24.0]: https://github.com/Predator04/PrismLume/releases/tag/v2.24.0
+[2.23.0]: https://github.com/Predator04/PrismLume/releases/tag/v2.23.0
+[2.22.0]: https://github.com/Predator04/PrismLume/releases/tag/v2.22.0
+[2.21.0]: https://github.com/Predator04/PrismLume/releases/tag/v2.21.0
+[2.20.3]: https://github.com/Predator04/PrismLume/releases/tag/v2.20.3
+[2.20.2]: https://github.com/Predator04/PrismLume/releases/tag/v2.20.2
+[2.20.1]: https://github.com/Predator04/PrismLume/releases/tag/v2.20.1
+[2.20.0]: https://github.com/Predator04/PrismLume/releases/tag/v2.20.0
