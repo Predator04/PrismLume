@@ -664,15 +664,19 @@
 <body>
 
 <div id="updateBanner" style="display:none;">
-  <span>⬆️ Update available: <b id="updateVer"></b></span>
+  <span>⬆️ Update available: <b id="updateVer"></b> <span id="updateCur" style="opacity:.8"></span></span>
   &nbsp;·&nbsp;
-  <a id="updateUrl" href="#" target="_blank">View release</a>
+  <button id="updateNow" class="small" style="display:none; min-height:0; padding:3px 12px;" onclick="applyUpdate()">Update now</button>
+  <span id="updateHow" style="display:none; opacity:.9;"></span>
+  &nbsp;·&nbsp;
+  <a id="updateUrl" href="#" target="_blank" rel="noopener">View release</a>
+  <span id="updateMsg" style="margin-left:8px;"></span>
 </div>
 
 <header>
   <div class="brand">
     <div class="brand-mark" aria-hidden="true"></div>
-    <h1>PrismLume <small>Light Layout</small></h1>
+    <h1>PrismLume <small>Light Layout <span id="appVer" style="opacity:.65"></span></small></h1>
   </div>
   <div class="clock" id="clock">--:-- --</div>
   <span class="hint" id="hint">drag bulbs to reorder the chain · effects run along it</span>
@@ -2470,15 +2474,52 @@ document.addEventListener('pointerdown', e => {
 });
 
 // update notification
+// version in the header (works offline — doesn't depend on the GitHub check)
+let APP_VERSION = '';
+(async function(){
+  try{ const v = await (await fetch('/version')).json(); APP_VERSION = v.version || ''; document.getElementById('appVer').textContent = APP_VERSION ? '· v' + APP_VERSION : ''; }catch(e){}
+})();
 async function checkUpdates(){
   try{
     const r = await fetch('/api/update'); const d = await r.json();
     if(d.update_available){
-      document.getElementById('updateBanner').style.display = 'block';
+      const banner = document.getElementById('updateBanner');
+      banner.style.display = 'block';
       document.getElementById('updateVer').textContent = d.latest;
+      document.getElementById('updateCur').textContent = '(you have v' + d.current + ')';
       document.getElementById('updateUrl').href = d.url || 'https://github.com/Predator04/PrismLume/releases';
+      if(d.can_self_update){
+        document.getElementById('updateNow').style.display = '';
+      } else {
+        const how = document.getElementById('updateHow');
+        how.textContent = d.install === 'docker' ? 'To update: docker compose pull && docker compose up -d'
+                        : d.install === 'source' ? 'To update: git pull, then restart PrismLume'
+                        : 'Download the new PrismLume.exe from the release page';
+        how.style.display = '';
+      }
+      // the banner is pinned to the top: push the page down so it doesn't cover the logo/version
+      document.body.style.paddingTop = banner.offsetHeight + 'px';
+      window.dispatchEvent(new Event('resize'));  // re-place the lights panel under the header
     }
   }catch(e){}
+}
+// download the new .exe into the folder PrismLume runs from, swap it in, restart, then reload this page
+async function applyUpdate(){
+  const btn = document.getElementById('updateNow'), msg = document.getElementById('updateMsg');
+  if(!confirm('Download and install ' + document.getElementById('updateVer').textContent + ' now? PrismLume restarts — lights pause for a few seconds.')) return;
+  btn.disabled = true; btn.textContent = 'Downloading…'; msg.textContent = '';
+  let d = {};
+  try{ const r = await fetch('/api/update/apply', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'}); d = await r.json(); }
+  catch(e){ d = {error: 'lost connection during download'}; }
+  if(!d.ok){ btn.disabled = false; btn.textContent = 'Update now'; msg.textContent = '⚠️ ' + (d.error || 'update failed'); return; }
+  btn.textContent = 'Restarting…';
+  const want = String(d.version || '').replace(/^v/, '');
+  const t0 = Date.now();
+  (async function wait(){
+    try{ const v = await (await fetch('/version', {cache:'no-store'})).json(); if(v.version === want){ location.reload(); return; } }catch(e){}
+    if(Date.now() - t0 > 90000){ msg.textContent = 'Still restarting — if this page stays stuck, open PrismLume from the tray icon.'; return; }
+    setTimeout(wait, 1500);
+  })();
 }
 checkUpdates();
 </script>

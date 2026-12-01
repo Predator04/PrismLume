@@ -942,9 +942,105 @@ def api_update():
         latest = data.get("tag_name", "")
         return jsonify(current=VERSION, latest=latest,
                        update_available=_parse_ver(latest) > _parse_ver(VERSION),
-                       url=data.get("html_url", ""))
+                       url=data.get("html_url", ""),
+                       can_self_update=_can_self_update(),
+                       install=("exe" if getattr(sys, "frozen", False)
+                                else "docker" if os.path.exists("/.dockerenv") else "source"))
     except Exception as e:
         return jsonify(current=VERSION, latest=None, update_available=False, error=str(e))
+
+
+# ---- one-click self-update (Windows .exe only) ----
+UPDATE_ASSET = "PrismLume.exe"
+_update_lock = threading.Lock()
+
+
+def _can_self_update():
+    """Only the packaged Windows .exe can replace itself; Docker / source installs update differently."""
+    return bool(getattr(sys, "frozen", False)) and os.name == "nt"
+
+
+def _ps_quote(s):
+    return "'" + str(s).replace("'", "''") + "'"
+
+
+@app.route("/api/update/apply", methods=["POST"])
+def api_update_apply():
+    """Download the latest release .exe next to the running one, then swap it in and restart.
+    The swap runs in a small hidden PowerShell helper that waits for this process to exit
+    (a running .exe can't be overwritten), keeps the old one as PrismLume.exe.bak, and relaunches."""
+    if not _can_self_update():
+        return jsonify(error="one-click update only works for the Windows .exe — "
+                             "Docker: docker compose pull && docker compose up -d; source: git pull"), 400
+    if not _update_lock.acquire(blocking=False):
+        return jsonify(error="an update is already in progress"), 409
+    try:
+        r = requests.get(f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest",
+                         headers={"Accept": "application/vnd.github+json",
+                                  "User-Agent": f"PrismLume/{VERSION}"}, timeout=10)
+        r.raise_for_status()
+        rel = r.json()
+        latest = rel.get("tag_name", "")
+        if _parse_ver(latest) <= _parse_ver(VERSION):
+            _update_lock.release()
+            return jsonify(error=f"already up to date ({VERSION})"), 400
+        asset = next((a for a in rel.get("assets", []) if a.get("name") == UPDATE_ASSET), None)
+        if not asset:
+            _update_lock.release()
+            return jsonify(error=f"release {latest} has no {UPDATE_ASSET} yet — try again in a few minutes"), 404
+
+        exe = os.path.abspath(sys.executable)
+        new = exe + ".new"
+        _log(f"update: downloading {latest} ({asset.get('size', 0)} bytes)")
+        with requests.get(asset["browser_download_url"], stream=True, timeout=60,
+                          headers={"User-Agent": f"PrismLume/{VERSION}"}) as dl:
+            dl.raise_for_status()
+            with open(new, "wb") as f:
+                for chunk in dl.iter_content(1 << 16):
+                    f.write(chunk)
+        size = os.path.getsize(new)
+        with open(new, "rb") as f:
+            magic = f.read(2)
+        if size != asset.get("size") or magic != b"MZ":
+            os.remove(new)
+            _update_lock.release()
+            return jsonify(error="download was incomplete or not a Windows program — nothing was changed"), 502
+
+        script = os.path.join(os.path.dirname(exe), "prismlume-update.ps1")
+        ps = f"""$ErrorActionPreference = 'SilentlyContinue'
+$exe = {_ps_quote(exe)}
+$ids = @({os.getpid()})
+$parent = Get-Process -Id {os.getppid()}
+if ($parent -and $parent.Path -eq $exe) {{ $ids += $parent.Id }}
+Wait-Process -Id $ids -Timeout 30
+Start-Sleep -Milliseconds 500
+for ($i = 0; $i -lt 40; $i++) {{
+  try {{ Move-Item -LiteralPath $exe -Destination ($exe + '.bak') -Force -ErrorAction Stop; break }}
+  catch {{ Start-Sleep -Milliseconds 500 }}
+}}
+if (-not (Test-Path -LiteralPath $exe)) {{ Move-Item -LiteralPath ($exe + '.new') -Destination $exe -Force }}
+Start-Process -FilePath $exe -WorkingDirectory (Split-Path -LiteralPath $exe)
+Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force
+"""
+        with open(script, "w", encoding="utf-8-sig") as f:
+            f.write(ps)
+        import subprocess
+        # hidden console (not DETACHED_PROCESS: PowerShell started with no console silently does nothing)
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        subprocess.Popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                          "-WindowStyle", "Hidden", "-File", script],
+                         creationflags=flags, close_fds=True)
+        _log(f"update: installing {latest} and restarting")
+        # answer the browser first, then exit so the helper can swap the file
+        threading.Timer(1.5, lambda: os._exit(0)).start()
+        return jsonify(ok=True, version=latest)
+    except Exception as e:
+        _log(f"update failed: {e}")
+        try:
+            _update_lock.release()
+        except RuntimeError:
+            pass
+        return jsonify(error=f"update failed: {e}"), 500
 
 
 @app.route("/api/devices")
