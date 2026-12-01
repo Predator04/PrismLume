@@ -3,6 +3,8 @@
 What's new in each PrismLume release. The Windows app shows a banner when a new version is out, and **Update now** installs it.
 
 ## [Unreleased]
+
+## [2.24.4] - 2026-12-01
 ### Added
 - **Warm ↔ cool white.** Click a bulb and slide from candle-warm to daylight-cool, using the bulb's own white mode. ([#3](https://github.com/Predator04/PrismLume/issues/3))
 
@@ -92,7 +94,8 @@ What's new in each PrismLume release. The Windows app shows a banner when a new 
 - Security and reliability fixes from a full code review, including stored cross-site scripting, a forgeable PIN cookie and cross-site requests.
 - Sunset automation in time zones where sunset falls after midnight UTC.
 
-[Unreleased]: https://github.com/Predator04/PrismLume/compare/v2.24.3...HEAD
+[Unreleased]: https://github.com/Predator04/PrismLume/compare/v2.24.4...HEAD
+[2.24.4]: https://github.com/Predator04/PrismLume/releases/tag/v2.24.4
 [2.24.3]: https://github.com/Predator04/PrismLume/releases/tag/v2.24.3
 [2.24.2]: https://github.com/Predator04/PrismLume/releases/tag/v2.24.2
 [2.24.1]: https://github.com/Predator04/PrismLume/releases/tag/v2.24.1
