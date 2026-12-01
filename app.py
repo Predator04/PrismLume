@@ -1403,15 +1403,26 @@ _party_thread = None
 _party_stop = threading.Event()
 
 DEFAULT_PARTY_THEMES = {
+    # classic Christmas effects + the Neon Nights shows, in big multicolour Christmas palettes
     "christmas": {
-        "effects": ["candycane", "chase", "sparkle", "twinkle", "fireflies", "wave", "gradient", "breathe"],
+        "effects": ["candycane", "chase", "sparkle", "twinkle", "fireflies", "wave", "gradient", "breathe",
+                    "synthwave", "drop", "glitch", "searchlight", "ripple", "dna", "bounce", "stacker"],
         "palettes": [
-            [[0, 180, 0], [200, 0, 0], [255, 255, 255]],
-            [[200, 0, 0], [0, 180, 0]],
-            [[200, 0, 0], [255, 255, 255]],
-            [[200, 0, 0], [0, 180, 0], [255, 200, 0]],
-            [[255, 255, 255], [255, 230, 180]],
-            [[0, 180, 0], [200, 0, 0], [255, 200, 0], [255, 255, 255]],
+            # old-school multicolour C9 string lights
+            [[255, 0, 0], [0, 220, 40], [0, 60, 255], [255, 120, 0], [255, 0, 200], [255, 255, 255],
+             [140, 0, 255], [255, 190, 0], [0, 230, 255]],
+            # neon Christmas
+            [[255, 0, 0], [0, 255, 70], [255, 190, 0], [0, 230, 255], [255, 0, 200], [255, 255, 255], [140, 0, 255]],
+            # tree and ornaments
+            [[0, 120, 30], [255, 0, 0], [255, 190, 0], [200, 200, 255], [0, 60, 255], [140, 0, 255], [255, 220, 160]],
+            # candy cane neon
+            [[255, 0, 0], [255, 255, 255], [255, 60, 160], [60, 255, 160], [170, 0, 20], [255, 0, 200]],
+            # frosty Christmas
+            [[255, 0, 0], [0, 220, 40], [150, 220, 255], [255, 255, 255], [200, 200, 255], [0, 60, 255], [0, 230, 255]],
+            # gingerbread and gold
+            [[255, 120, 0], [255, 190, 0], [170, 0, 20], [0, 220, 40], [255, 220, 160], [255, 0, 0]],
+            # the classic trio, plus gold and white
+            [[0, 220, 40], [255, 0, 0], [255, 255, 255], [255, 190, 0], [0, 120, 30], [170, 0, 20]],
         ],
     },
     "random": {
