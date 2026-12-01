@@ -23,7 +23,7 @@ from flask import Flask, jsonify, request, session, render_template_string
 app = Flask(__name__)
 
 API_BASE = "https://developer-api.govee.com"
-VERSION = "2.24.1"
+VERSION = "2.24.2"
 BUILD_DATE = "2026-11-30"
 
 # config/data dir vs bundled resource dir (PyInstaller onefile + Docker friendly)
