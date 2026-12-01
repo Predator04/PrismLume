@@ -19,6 +19,8 @@ ENV PRISMLUME_DATA_DIR=/data
 # fixed port so the healthcheck below always matches (otherwise the app may pick 8814+)
 ENV PORT=8813
 ENV TZ=UTC
+# no desktop in a container: don't try to open a browser or a tray icon
+ENV PRISMLUME_NO_BROWSER=1 PRISMLUME_NO_TRAY=1
 VOLUME /data
 
 EXPOSE 8813

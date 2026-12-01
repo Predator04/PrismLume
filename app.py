@@ -23,7 +23,7 @@ from flask import Flask, jsonify, request, session, render_template_string
 app = Flask(__name__)
 
 API_BASE = "https://developer-api.govee.com"
-VERSION = "2.24.0"
+VERSION = "2.24.1"
 BUILD_DATE = "2026-11-30"
 
 # config/data dir vs bundled resource dir (PyInstaller onefile + Docker friendly)
@@ -573,6 +573,29 @@ _online_thread_lock = threading.Lock()
 _ONLINE_INTERVAL = 30  # seconds between full sweeps
 
 
+_ping_usable = None   # None = not checked yet
+
+
+def _ping_works():
+    """Can this process run ping at all? (Not as a non-root user in some Docker setups.)
+    If it can't, the offline indicator stays quiet instead of showing every bulb as offline."""
+    global _ping_usable
+    if _ping_usable is None:
+        import subprocess
+        import platform as _plat
+        cmd = ["ping", "-n", "1", "-w", "500", "127.0.0.1"] if _plat.system() == "Windows" \
+            else ["ping", "-c", "1", "-W", "1", "127.0.0.1"]
+        try:
+            r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            _ping_usable = r.returncode == 0
+        except Exception:
+            _ping_usable = False
+        if not _ping_usable:
+            _log("ping is not available here — the offline indicator is turned off")
+    return _ping_usable
+
+
 def _probe_ip(ip):
     import subprocess
     import platform as _plat
@@ -584,6 +607,8 @@ def _probe_ip(ip):
         ip = str(ipaddress.ip_address(str(ip).strip()))  # never pass e.g. "-f" through to ping
     except ValueError:
         return False
+    if not _ping_works():
+        return True          # can't tell: don't claim the bulb is offline
     try:
         if _plat.system() == "Windows":
             cmd = ["ping", "-n", "1", "-w", "1000", ip]
@@ -714,6 +739,19 @@ def api_effect_lengths():
     return jsonify({e: _effect_length(e, n, nc, step) for e in EFFECTS})
 
 
+def _worth_sending(prev, c, age):
+    """Skip colour changes too small to see (fewer packets for the bulbs to chew through),
+    but always send going fully dark, any real change, and a refresh every 2 s so a dropped
+    UDP packet can't leave a bulb on the wrong colour."""
+    if prev is None or age >= 2.0:
+        return True
+    if c == prev:
+        return False
+    if max(c) == 0:
+        return True
+    return max(abs(a - b) for a, b in zip(c, prev)) >= 6
+
+
 def _run_show(ip_list, effect, colors, step_ms):
     """Drive a frame-based show from shows.py at ~14 fps, only sending colours that changed.
     The speed slider scales show time (400 ms = normal speed)."""
@@ -728,7 +766,7 @@ def _run_show(ip_list, effect, colors, step_ms):
         for ip in ip_list:
             lan_turn(ip, True)
             lan_brightness(ip, 100)
-        sent = {}
+        sent, sent_at = {}, {}
         t, last = 0.0, time.monotonic()
         while not _effect_stop.is_set():
             now = time.monotonic()
@@ -737,8 +775,8 @@ def _run_show(ip_list, effect, colors, step_ms):
             frame = show.frame(t, music.LISTENER.snapshot()) if is_music else show.frame(t)
             for ip, c in zip(ip_list, frame):
                 c = shows.clamp(c)
-                if sent.get(ip) != c:
-                    sent[ip] = c
+                if _worth_sending(sent.get(ip), c, now - sent_at.get(ip, 0.0)):
+                    sent[ip], sent_at[ip] = c, now
                     lan_color(ip, c)
             _effect_stop.wait(tick)
     finally:
@@ -1336,17 +1374,35 @@ def _parse_ver(v):
         return (0, 0, 0)
 
 
+def _latest_release(timeout=10):
+    """Newest published release. Reads the release *list* and takes the highest version:
+    GitHub's /releases/latest answer is cached and can lag minutes behind a new release,
+    which made Update now say "already up to date" right after one went out."""
+    hdr = {"Accept": "application/vnd.github+json", "User-Agent": f"PrismLume/{VERSION}"}
+    rels = []
+    try:
+        r = requests.get(f"https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=10",
+                         headers=hdr, timeout=timeout)
+        if r.status_code == 200:
+            rels = [x for x in r.json() if not x.get("draft") and not x.get("prerelease")]
+    except Exception:
+        rels = []
+    if not rels:
+        r = requests.get(f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest", headers=hdr, timeout=timeout)
+        r.raise_for_status()
+        return r.json()
+    return max(rels, key=lambda x: _parse_ver(x.get("tag_name", "")))
+
+
 @app.route("/api/update")
 def api_update():
     """Check the GitHub releases feed for a newer version (update notification only)."""
     try:
-        r = requests.get(f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest",
-                         headers={"Accept": "application/vnd.github+json",
-                                  "User-Agent": f"PrismLume/{VERSION}"}, timeout=8)
-        if r.status_code != 200:
+        try:
+            data = _latest_release(timeout=8)
+        except requests.HTTPError as e:
             return jsonify(current=VERSION, latest=None, update_available=False,
-                           error=f"release check unavailable ({r.status_code})")
-        data = r.json()
+                           error=f"release check unavailable ({e.response.status_code if e.response is not None else '?'})")
         latest = data.get("tag_name", "")
         return jsonify(current=VERSION, latest=latest,
                        update_available=_parse_ver(latest) > _parse_ver(VERSION),
@@ -1383,11 +1439,7 @@ def api_update_apply():
     if not _update_lock.acquire(blocking=False):
         return jsonify(error="an update is already in progress"), 409
     try:
-        r = requests.get(f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest",
-                         headers={"Accept": "application/vnd.github+json",
-                                  "User-Agent": f"PrismLume/{VERSION}"}, timeout=10)
-        r.raise_for_status()
-        rel = r.json()
+        rel = _latest_release()
         latest = rel.get("tag_name", "")
         if _parse_ver(latest) <= _parse_ver(VERSION):
             _update_lock.release()
@@ -1541,10 +1593,11 @@ def api_lan_add():
     ip = (body.get("ip") or "").strip()
     if not device_id or not ip:
         return jsonify(error="device_id and ip are required"), 400
-    parts = ip.split(".")
-    if len(parts) != 4 or not all(p.isdigit() and 0 <= int(p) <= 255 for p in parts):
+    ip = _ipv4(ip)
+    if not ip:
         return jsonify(error="invalid ipv4"), 400
-    LAN_MAP[device_id] = ip
+    LAN_MAP[device_id[:64]] = ip
+    device_id = device_id[:64]
     _log(f"bulb add: {device_id} ({ip})")
     _write_json(os.path.join(BASE_DIR, "lan_devices.json"), LAN_MAP)
     try:
@@ -3101,8 +3154,12 @@ if __name__ == "__main__":
         threading.Thread(target=_scheduler_loop, daemon=True).start()
         threading.Thread(target=_rediscover_loop, daemon=True).start()
         threading.Thread(target=_serve, args=(_port,), daemon=True).start()
-        threading.Timer(1.5, lambda: _open_browser(f"http://localhost:{_port}/layout")).start()
+        # PRISMLUME_NO_BROWSER=1 / PRISMLUME_NO_TRAY=1: for servers, or starting it in the background
+        if not os.environ.get("PRISMLUME_NO_BROWSER"):
+            threading.Timer(1.5, lambda: _open_browser(f"http://localhost:{_port}/layout")).start()
         try:
+            if os.environ.get("PRISMLUME_NO_TRAY"):
+                raise RuntimeError("disabled by PRISMLUME_NO_TRAY")
             _run_tray(_port)
         except Exception as e:
             _log(f"tray unavailable ({e}) — staying alive in background")
