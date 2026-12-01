@@ -1,0 +1,372 @@
+"""PrismLume shows, second generation.
+
+Unlike the classic effects (which only know the order of the bulbs), these shows know
+WHERE each bulb sits on your layout, so ripples spread out across the yard, a beam
+sweeps edge to edge, etc. They are pure frame generators — no network code — so they
+can be rendered and tested offline:
+
+    show = SHOWS["ripple"](pts, colors)   # pts: [(x, y)] per bulb in show order, 0..1
+    show.frame(t)                          # -> [[r, g, b], ...] one colour per bulb
+
+`t` is show time in seconds (the runner speeds it up/slows it down with the speed slider).
+"""
+import math
+import random
+import colorsys
+
+BLACK = [0, 0, 0]
+WHITE = [255, 255, 255]
+
+# new colour palettes (also offered as presets in the UI)
+PALETTES = {
+    "Neon":        [[255, 0, 140], [140, 0, 255], [0, 220, 255], [0, 255, 120]],
+    "Synthwave":   [[255, 0, 128], [150, 0, 255], [0, 200, 255], [255, 90, 0]],
+    "Lava Lamp":   [[255, 30, 0], [255, 110, 0], [220, 0, 90], [120, 0, 180]],
+    "Galaxy":      [[10, 0, 70], [70, 0, 150], [150, 0, 130], [0, 70, 140]],
+    "Toxic":       [[120, 255, 0], [0, 255, 90], [200, 255, 0], [0, 180, 60]],
+    "Cotton Candy": [[255, 120, 200], [120, 200, 255], [200, 140, 255]],
+    "Ember":       [[255, 60, 0], [255, 140, 10], [180, 20, 0]],
+    "Ice & Fire":  [[0, 150, 255], [200, 240, 255], [255, 80, 0], [255, 0, 0]],
+    "Tropical":    [[255, 90, 60], [255, 200, 0], [0, 220, 170], [0, 140, 255]],
+    "Cyberpunk":   [[255, 230, 0], [0, 255, 255], [255, 0, 180]],
+}
+
+
+# ---------- colour helpers ----------
+def clamp(c):
+    return [max(0, min(255, int(round(v)))) for v in c]
+
+
+def mix(a, b, t):
+    t = max(0.0, min(1.0, t))
+    return [a[i] + (b[i] - a[i]) * t for i in range(3)]
+
+
+def scale(c, k):
+    return [v * k for v in c]
+
+
+def add(a, b):
+    return [a[i] + b[i] for i in range(3)]
+
+
+def pal_at(pal, x):
+    """Smoothly blended colour at position x (wraps) along a palette."""
+    m = len(pal)
+    p = (x % 1.0) * m
+    i = int(p)
+    return mix(pal[i % m], pal[(i + 1) % m], p - i)
+
+
+def hsv(h, s=1.0, v=1.0):
+    r, g, b = colorsys.hsv_to_rgb(h % 1.0, s, v)
+    return [r * 255, g * 255, b * 255]
+
+
+def _pal(colors, default):
+    """Use the user's colours when there are at least two; one colour makes a dull show."""
+    cs = [list(c) for c in (colors or []) if isinstance(c, (list, tuple)) and len(c) == 3]
+    return cs if len(cs) >= 2 else [list(c) for c in default]
+
+
+def normalize(pts):
+    """Stretch positions to fill 0..1 over the area the bulbs actually cover (keeps aspect
+    for distances via `span`). Missing/degenerate layouts fall back to a straight line."""
+    n = len(pts)
+    if n == 0:
+        return [], 1.0
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    w, h = max(xs) - min(xs), max(ys) - min(ys)
+    if w < 1e-6 and h < 1e-6:
+        return [(i / max(n - 1, 1), 0.5) for i in range(n)], 1.0
+    span = max(w, h)
+    out = [((x - min(xs)) / w if w > 1e-6 else 0.5,
+            (y - min(ys)) / h if h > 1e-6 else 0.5) for x, y in pts]
+    return out, span
+
+
+class _Show:
+    def __init__(self, pts, colors, default_pal, seed=None):
+        self.n = len(pts)
+        self.raw = list(pts)
+        self.pts, span = normalize(pts)
+        # true-aspect coordinates (for round ripples on a wide layout)
+        xs = [p[0] for p in pts] or [0]
+        ys = [p[1] for p in pts] or [0]
+        s = span or 1.0
+        self.true = [((x - min(xs)) / s, (y - min(ys)) / s) for x, y in pts]
+        self.u = [i / max(self.n - 1, 1) for i in range(self.n)]  # position along the chain
+        self.pal = _pal(colors, default_pal)
+        self.rnd = random.Random(seed)
+
+
+# 1. RIPPLE — rings of colour spread out from a random bulb across the real layout, overlapping
+class Ripple(_Show):
+    def __init__(self, pts, colors, seed=None):
+        super().__init__(pts, colors, PALETTES["Neon"], seed)
+        self.rings, self.next_t, self.k = [], 0.0, 0
+
+    def frame(self, t):
+        if t >= self.next_t:
+            o = self.true[self.rnd.randrange(self.n)] if self.n else (0, 0)
+            self.rings.append((o, t, self.pal[self.k % len(self.pal)]))
+            self.k += 1
+            self.next_t = t + 1.1
+        self.rings = [r for r in self.rings if (t - r[1]) * 0.6 < 1.7]
+        bg = scale(self.pal[(self.k - 1) % len(self.pal)], 0.05)
+        out = []
+        for (x, y) in self.true:
+            c = list(bg)
+            for (ox, oy), born, col in self.rings:
+                r = (t - born) * 0.6
+                d = math.hypot(x - ox, y - oy)
+                amp = math.exp(-((d - r) / 0.09) ** 2) * max(0.0, 1 - r / 1.7)
+                c = add(c, scale(col, amp))
+            out.append(c)
+        return out
+
+
+# 2. SEARCHLIGHT — a beam sweeps edge to edge across the yard, changing colour at each end
+class Searchlight(_Show):
+    def __init__(self, pts, colors, seed=None):
+        super().__init__(pts, colors, PALETTES["Ice & Fire"], seed)
+
+    def frame(self, t):
+        ph = t * 0.32
+        tri = (ph % 1.0) * 2
+        tri = tri if tri <= 1 else 2 - tri
+        p = -0.15 + 1.3 * tri
+        k = int(ph * 2)
+        col = self.pal[k % len(self.pal)]
+        nxt = self.pal[(k + 1) % len(self.pal)]
+        out = []
+        for (x, y) in self.pts:
+            amp = math.exp(-((x - p) / 0.11) ** 2)
+            out.append(add(scale(nxt, 0.06), scale(col, amp)))
+        return out
+
+
+# 3. LAVA LAMP — slow molten blobs drifting through the layout, smooth blends
+class LavaLamp(_Show):
+    def __init__(self, pts, colors, seed=None):
+        super().__init__(pts, colors, PALETTES["Lava Lamp"], seed)
+
+    def frame(self, t):
+        out = []
+        for (x, y) in self.pts:
+            v = (math.sin(x * 5 + t * 0.9) + math.sin(y * 6 - t * 0.7)
+                 + math.sin((x + y) * 4 + t * 0.5) + math.sin(math.hypot(x - .5, y - .5) * 9 - t)) / 4
+            c = pal_at(self.pal, v * 0.9 + t * 0.03)
+            out.append(scale(c, 0.6 + 0.4 * (v + 1) / 2))
+        return out
+
+
+# 4. DNA — two colour strands travel in opposite directions and flash white where they cross
+class DNA(_Show):
+    def __init__(self, pts, colors, seed=None):
+        super().__init__(pts, colors, [[0, 200, 255], [255, 0, 160]], seed)
+
+    def frame(self, t):
+        a_col, b_col = self.pal[0], self.pal[1]
+        out = []
+        for u in self.u:
+            a = (0.5 + 0.5 * math.cos(2 * math.pi * (2.5 * u - t * 0.55))) ** 3
+            b = (0.5 + 0.5 * math.cos(2 * math.pi * (2.5 * u + t * 0.55))) ** 3
+            c = add(scale(a_col, a), scale(b_col, b))
+            out.append(add(c, scale(WHITE, (a * b) ** 2 * 0.8)))
+        return out
+
+
+# 5. BOUNCE — a ball of light drops down the chain with real gravity and bounces until it settles
+class Bounce(_Show):
+    def __init__(self, pts, colors, seed=None):
+        super().__init__(pts, colors, PALETTES["Tropical"], seed)
+        self.y, self.v, self.k, self.last, self.hit = 0.0, 0.0, 0, None, -9.0
+        self.glow = [BLACK] * self.n
+
+    def frame(self, t):
+        dt = 0.0 if self.last is None else min(0.1, t - self.last)
+        self.last = t
+        self.v += 2.4 * dt
+        self.y += self.v * dt
+        if self.y >= 1.0:
+            self.y, self.v, self.hit = 1.0, -self.v * 0.74, t
+            if abs(self.v) < 0.35:          # settled: next ball, next colour
+                self.y, self.v = 0.0, 0.0
+                self.k += 1
+        col = self.pal[self.k % len(self.pal)]
+        width = max(1.2, self.n / 10)
+        out = []
+        for i, u in enumerate(self.u):
+            amp = math.exp(-(((u - self.y) * (self.n - 1)) / width) ** 2)
+            g = add(scale(self.glow[i], 0.72), scale(col, amp))   # fading trail
+            self.glow[i] = [min(255, v) for v in g]
+            c = list(self.glow[i])
+            if i == self.n - 1:                                 # the floor flashes on impact
+                c = add(c, scale(WHITE, math.exp(-(t - self.hit) / 0.12)))
+            out.append(c)
+        return out
+
+
+# 6. SYNTHWAVE — scrolling neon gradient that pumps on a 118 BPM beat, with a laser every bar
+class Synthwave(_Show):
+    def __init__(self, pts, colors, seed=None):
+        super().__init__(pts, colors, PALETTES["Synthwave"], seed)
+
+    def frame(self, t):
+        beats = t * 118 / 60
+        pump = 0.3 + 0.7 * math.exp(-(beats % 1.0) * 4)
+        lx = (beats / 4 % 1.0) * 1.5 - 0.25
+        out = []
+        for i, (x, y) in enumerate(self.pts):
+            c = scale(pal_at(self.pal, self.u[i] * 0.8 + t * 0.07), pump)
+            out.append(add(c, scale(WHITE, math.exp(-((x - lx) / 0.05) ** 2) * 0.9)))
+        return out
+
+
+# 7. GALAXY — a slow nebula drifts behind twinkling stars and the odd shooting star
+class Galaxy(_Show):
+    def __init__(self, pts, colors, seed=None):
+        super().__init__(pts, colors, PALETTES["Galaxy"], seed)
+        self.stars, self.last, self.shoot = {}, None, None
+
+    def frame(self, t):
+        dt = 0.0 if self.last is None else min(0.2, t - self.last)
+        self.last = t
+        if self.n and self.rnd.random() < 1.2 * dt * max(1, self.n / 6):
+            self.stars[self.rnd.randrange(self.n)] = t
+        if self.shoot is None and self.rnd.random() < dt / 6:
+            self.shoot = t
+        out = []
+        for i, (x, y) in enumerate(self.pts):
+            c = scale(pal_at(self.pal, x * 0.7 + y * 0.5 + t * 0.05 + 0.15 * math.sin(t * 0.3 + x * 4)), 0.5)
+            if i in self.stars:
+                age = t - self.stars[i]
+                c = add(c, scale(WHITE, min(1.0, age / 0.08) * math.exp(-age / 0.35)))
+                if age > 2:
+                    del self.stars[i]
+            if self.shoot is not None:
+                head = (t - self.shoot) * 1.8
+                d = head - self.u[i]
+                if 0 <= d < 0.3:
+                    c = add(c, scale(mix(WHITE, [80, 200, 255], d / 0.3), 1 - d / 0.3))
+            out.append(c)
+        if self.shoot is not None and (t - self.shoot) * 1.8 > 1.4:
+            self.shoot = None
+        return out
+
+
+# 8. STACKER — colour blocks drop down the chain and pile up; when full it flashes and clears
+class Stacker(_Show):
+    def __init__(self, pts, colors, seed=None):
+        super().__init__(pts, colors, PALETTES["Cotton Candy"] + PALETTES["Cyberpunk"], seed)
+        self.stack, self.drop_t, self.clear_t, self.land_t = [], 0.0, None, -9.0
+
+    def frame(self, t):
+        n = self.n
+        out = [list(BLACK) for _ in range(n)]
+        if self.clear_t is not None:                     # celebrate a full stack, then empty it
+            e = t - self.clear_t
+            if e < 0.9:
+                on = int(e / 0.15) % 2 == 0
+                return [WHITE[:] if on else list(BLACK) for _ in range(n)]
+            if e < 1.6:
+                k = 1 - (e - 0.9) / 0.7
+                return [scale(c, k) for c in self.stack[::-1]] + [BLACK[:]] * (n - len(self.stack))
+            self.stack, self.clear_t, self.drop_t = [], None, t
+            return out
+        top = n - 1 - len(self.stack)                  # first free slot from the far end
+        col = self.pal[len(self.stack) % len(self.pal)]
+        pos = (t - self.drop_t) * max(8.0, n * 0.9)
+        if pos >= top:
+            self.stack.append(col)
+            self.drop_t, self.land_t = t, t
+            if len(self.stack) >= n:
+                self.clear_t = t
+            pos = None
+        for j, c in enumerate(self.stack):
+            out[n - 1 - j] = list(c)
+        if self.stack and t - self.land_t < 0.15:      # landing flash
+            out[n - len(self.stack)] = WHITE[:]
+        if pos is not None and 0 <= int(pos) < n:
+            out[int(pos)] = list(col)
+        return out
+
+
+# 9. GLITCH — a cool gradient that keeps getting hit by RGB-split glitches, dropouts and shifts
+class Glitch(_Show):
+    def __init__(self, pts, colors, seed=None):
+        super().__init__(pts, colors, [[0, 220, 255], [180, 0, 255], [255, 0, 120]], seed)
+        self.ev, self.next_t = None, 0.8
+
+    def frame(self, t):
+        if self.ev is None and t >= self.next_t:
+            kind = self.rnd.choice(["rgb", "rgb", "shift", "dropout"])
+            s = self.rnd.randrange(max(self.n, 1))
+            self.ev = (kind, t, self.rnd.uniform(0.15, 0.5), s, self.rnd.randint(2, 4), self.rnd.random())
+        out = [scale(pal_at(self.pal, u * 0.6 + t * 0.05), 0.75) for u in self.u]
+        if self.ev:
+            kind, t0, dur, s, ln, seed = self.ev
+            if t - t0 > dur:
+                self.ev, self.next_t = None, t + self.rnd.uniform(0.5, 2.0)
+            else:
+                f = int(t * 25)
+                if kind == "rgb":
+                    for i in range(s, min(self.n, s + ln)):
+                        out[i] = [[255, 0, 0], [0, 255, 0], [0, 0, 255], WHITE][(f + i) % 4][:]
+                elif kind == "shift":
+                    out = [scale(pal_at(self.pal, u * 0.6 + t * 0.05 + 0.5), 1.0) for u in self.u]
+                    out[(f * 7 + s) % self.n] = WHITE[:]
+                else:
+                    out = [BLACK[:] if (i * 31 + f + int(seed * 97)) % 3 == 0 else c for i, c in enumerate(out)]
+        return out
+
+
+# 10. THE DROP — builds up faster and faster, a beat of silence, then the drop hits on 128 BPM
+class Drop(_Show):
+    CYCLE = 14.0
+
+    def __init__(self, pts, colors, seed=None):
+        super().__init__(pts, colors, PALETTES["Neon"], seed)
+
+    def frame(self, t):
+        n, pal = self.n, self.pal
+        tc = t % self.CYCLE
+        cyc = int(t // self.CYCLE)
+        if tc < 5.4:                                   # build-up: a riser chase that keeps speeding up
+            p = tc / 6.0
+            head = (2 * tc + 22 * tc ** 3 / 108) % max(n, 1)
+            col = mix(pal[cyc % len(pal)], WHITE, p)
+            return [add(scale(col, 0.05 + 0.25 * p),
+                        scale(col, max(0.0, 1 - min(abs(i - head), n - abs(i - head)) * 0.5)))
+                    for i in range(n)]
+        if tc < 6.0:                                   # snare roll: white strobe
+            on = int(tc * 25) % 2 == 0
+            return [WHITE[:] if on else BLACK[:] for _ in range(n)]
+        if tc < 6.5:                                   # the silence before the drop
+            return [BLACK[:] for _ in range(n)]
+        d = tc - 6.5                                   # DROP
+        beats = d * 128 / 60
+        b = int(beats)
+        pump = math.exp(-(beats % 1.0) * 3.5)
+        flash = math.exp(-d / 0.25)
+        out = []
+        for i in range(n):
+            c = pal[(b + (i % 2) + cyc) % len(pal)]
+            out.append(add(scale(c, 0.25 + 0.75 * pump), scale(WHITE, flash)))
+        return out
+
+
+SHOWS = {
+    "ripple": Ripple,
+    "searchlight": Searchlight,
+    "lavalamp": LavaLamp,
+    "dna": DNA,
+    "bounce": Bounce,
+    "synthwave": Synthwave,
+    "galaxy": Galaxy,
+    "stacker": Stacker,
+    "glitch": Glitch,
+    "drop": Drop,
+}

@@ -15,6 +15,7 @@ import traceback
 import threading
 import collections
 import requests
+import shows
 from flask import Flask, jsonify, request, session, render_template_string
 
 app = Flask(__name__)
@@ -349,6 +350,42 @@ def _hsv(h, s=1.0, v=1.0):
 # ---- effects engine (LAN UDP, no rate limit) ----
 _effect_thread = None
 _effect_stop = threading.Event()
+
+
+def _bulb_positions(ip_list):
+    """(x, y) of each bulb on the layout canvas, in show order; bulbs with no saved
+    position are spread along a line so spatial shows still work."""
+    ip2dev = {ip: dev for dev, ip in LAN_MAP.items()}
+    pts = []
+    for k, ip in enumerate(ip_list):
+        p = LAYOUT.get(ip2dev.get(ip), {}) if isinstance(LAYOUT, dict) else {}
+        try:
+            pts.append((float(p["x"]), float(p["y"])))
+        except (KeyError, TypeError, ValueError):
+            pts.append((k / max(len(ip_list) - 1, 1), 0.5))
+    return pts
+
+
+def _run_show(ip_list, effect, colors, step_ms):
+    """Drive a frame-based show from shows.py at ~14 fps, only sending colours that changed.
+    The speed slider scales show time (400 ms = normal speed)."""
+    show = shows.SHOWS[effect](_bulb_positions(ip_list), colors)
+    speed = max(0.5, min(2.0, (400.0 / max(step_ms, 50)) ** 0.5))
+    for ip in ip_list:
+        lan_turn(ip, True)
+        lan_brightness(ip, 100)
+    sent = {}
+    t, last = 0.0, time.monotonic()
+    while not _effect_stop.is_set():
+        now = time.monotonic()
+        t += (now - last) * speed
+        last = now
+        for ip, c in zip(ip_list, show.frame(t)):
+            c = shows.clamp(c)
+            if sent.get(ip) != c:
+                sent[ip] = c
+                lan_color(ip, c)
+        _effect_stop.wait(0.07)
 
 
 def _run_effect(ip_list, effect, colors, step_ms):
@@ -868,6 +905,9 @@ def _run_effect(ip_list, effect, colors, step_ms):
             t += 0.06
             _effect_stop.wait(max(step_ms, 60) / 1000.0)
 
+    elif effect in shows.SHOWS:
+        _run_show(ip_list, effect, colors, step_ms)
+
     elif effect in ("gradient", "solid"):
         for i, ip in enumerate(ip_list):
             c = colors[i % nc] if effect == "gradient" else colors[0]
@@ -1019,6 +1059,9 @@ for ($i = 0; $i -lt 40; $i++) {{
   catch {{ Start-Sleep -Milliseconds 500 }}
 }}
 if (-not (Test-Path -LiteralPath $exe)) {{ Move-Item -LiteralPath ($exe + '.new') -Destination $exe -Force }}
+# don't hand the old PyInstaller temp-folder settings to the new exe (it would show "Error" and never start)
+Get-ChildItem Env: | Where-Object {{ $_.Name -like '_MEI*' -or $_.Name -like '_PYI*' }} | ForEach-Object {{ Remove-Item -LiteralPath ('Env:' + $_.Name) }}
+$env:PYINSTALLER_RESET_ENVIRONMENT = '1'
 Start-Process -FilePath $exe -WorkingDirectory (Split-Path -LiteralPath $exe)
 Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force
 """
@@ -1029,7 +1072,9 @@ Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         subprocess.Popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
                           "-WindowStyle", "Hidden", "-File", script],
-                         creationflags=flags, close_fds=True)
+                         creationflags=flags, close_fds=True,
+                         env={k: v for k, v in os.environ.items()
+                              if not k.upper().startswith(("_MEI", "_PYI"))} | {"PYINSTALLER_RESET_ENVIRONMENT": "1"})
         _log(f"update: installing {latest} and restarting")
         # answer the browser first, then exit so the helper can swap the file
         threading.Timer(1.5, lambda: os._exit(0)).start()
@@ -1210,7 +1255,7 @@ EFFECTS = ["chase", "wave", "twinkle", "meteor", "breathe", "fire", "strobe",
           "pendulum", "larson", "confetti", "fireflies", "comet", "drip",
           "marquee", "snake", "snakegrow", "thunderstorm", "plasma",
           "snowfall", "icicle", "fireplace", "star", "ornament",
-          "snake2", "rainbowsnake"]
+          "snake2", "rainbowsnake"] + list(shows.SHOWS)
 
 
 _effect_lock = threading.RLock()
@@ -1322,9 +1367,23 @@ DEFAULT_PARTY_THEMES = {
     },
     "show": {
         "effects": ["chase", "snakegrow", "fire", "strobe", "disco", "fireworks", "aurora", "rainbow",
-                    "plasma", "meteor", "snake2", "rainbowsnake", "snowfall"],
+                    "plasma", "meteor", "snake2", "rainbowsnake", "snowfall",
+                    "ripple", "searchlight", "dna", "bounce", "drop", "glitch"],
         "palettes": [],
         "interval": 9,
+    },
+    # new: the position-aware shows from shows.py with their own colour palettes
+    "neon nights": {
+        "effects": ["synthwave", "drop", "glitch", "searchlight", "ripple", "dna", "bounce", "stacker"],
+        "palettes": [shows.PALETTES["Neon"], shows.PALETTES["Synthwave"], shows.PALETTES["Cyberpunk"],
+                     shows.PALETTES["Toxic"], shows.PALETTES["Cotton Candy"]],
+        "interval": 16,
+    },
+    "cosmic": {
+        "effects": ["galaxy", "lavalamp", "ripple", "aurora", "plasma", "dna", "searchlight"],
+        "palettes": [shows.PALETTES["Galaxy"], shows.PALETTES["Lava Lamp"], shows.PALETTES["Ice & Fire"],
+                     shows.PALETTES["Tropical"]],
+        "interval": 20,
     },
 }
 
@@ -1670,7 +1729,11 @@ DEFAULT_PRESETS = {
     "Red White Blue": {"colors": [[255, 0, 0], [255, 255, 255], [0, 70, 255]], "step_ms": 350},
     "Candy": {"colors": [[255, 80, 180], [0, 200, 0], [255, 255, 255], [255, 0, 0]], "step_ms": 350},
 }
+for _name, _pal in shows.PALETTES.items():  # the new colour palettes, as one-tap presets
+    DEFAULT_PRESETS.setdefault(_name, {"colors": _pal, "step_ms": 400})
 PRESETS = _load_json("presets.json", DEFAULT_PRESETS)
+for _k, _v in DEFAULT_PRESETS.items():
+    PRESETS.setdefault(_k, _v)
 PARTY_THEMES = _load_json("party.json", DEFAULT_PARTY_THEMES)
 for _k, _v in DEFAULT_PARTY_THEMES.items():
     PARTY_THEMES.setdefault(_k, _v)  # new default themes always appear, even with a saved party.json

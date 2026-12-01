@@ -735,6 +735,18 @@
     <option value="rainbowsnake">🌈 Rainbow Snake</option>
     <option value="thunderstorm">⛈ Thunderstorm</option>
     <option value="plasma">🌊 Plasma</option>
+    <optgroup label="✨ New — follow your layout">
+      <option value="ripple">💧 Ripple</option>
+      <option value="searchlight">🔦 Searchlight</option>
+      <option value="lavalamp">🫧 Lava Lamp</option>
+      <option value="dna">🧬 DNA</option>
+      <option value="bounce">🏀 Bounce</option>
+      <option value="synthwave">🌆 Synthwave</option>
+      <option value="galaxy">🌌 Galaxy</option>
+      <option value="stacker">🧱 Stacker</option>
+      <option value="glitch">📺 Glitch</option>
+      <option value="drop">🔊 The Drop</option>
+    </optgroup>
   </select>
 
   <select id="presetSel" onchange="applyPreset(this.value)" aria-label="Preset">
@@ -767,6 +779,8 @@
     <option value="snow">❄️ Snow</option>
     <option value="snakes">🐍 Snakes</option>
     <option value="show">🎆 Show</option>
+    <option value="neon nights">🌃 Neon Nights (new)</option>
+    <option value="cosmic">🌌 Cosmic (new)</option>
     <option value="random">🎉 Random</option>
   </select>
   <button class="off" onclick="openPartyEditor()" data-tip="Edit or create your own party themes">🎛 Party setup</button>
@@ -826,7 +840,9 @@
         <select id="duskTheme" onchange="saveDuskTheme()">
           <option value="">Use selected effect</option>
           <option value="christmas">🎄 Christmas</option>
-          <option value="random">🎉 Random</option>
+          <option value="neon nights">🌃 Neon Nights (new)</option>
+    <option value="cosmic">🌌 Cosmic (new)</option>
+    <option value="random">🎉 Random</option>
           <option value="snow">❄️ Snow</option>
           <option value="snakes">🐍 Snakes</option>
           <option value="show">🎆 Show</option>
@@ -2165,10 +2181,85 @@ function pickSimEffect(){
   sim.effectStart = performance.now();
   sim.effectDur = (sim.theme === 'christmas' ? 18 : 22) * 1000;
 }
+// ---- preview of the position-aware shows (mirrors shows.py closely enough to judge them) ----
+const NEW_SHOW_PAL = {
+  ripple: [[255,0,140],[140,0,255],[0,220,255],[0,255,120]], searchlight: [[0,150,255],[200,240,255],[255,80,0],[255,0,0]],
+  lavalamp: [[255,30,0],[255,110,0],[220,0,90],[120,0,180]], dna: [[0,200,255],[255,0,160]],
+  bounce: [[255,90,60],[255,200,0],[0,220,170],[0,140,255]], synthwave: [[255,0,128],[150,0,255],[0,200,255],[255,90,0]],
+  galaxy: [[10,0,70],[70,0,150],[150,0,130],[0,70,140]], stacker: [[255,120,200],[120,200,255],[200,140,255],[255,230,0],[0,255,255],[255,0,180]],
+  glitch: [[0,220,255],[180,0,255],[255,0,120]], drop: [[255,0,140],[140,0,255],[0,220,255],[0,255,120]],
+};
+const W3 = [255,255,255];
+const mix3 = (a,b,t) => { t = Math.max(0, Math.min(1, t)); return a.map((v,i) => v + (b[i]-v)*t); };
+const sc3 = (c,k) => c.map(v => v*k);
+const add3 = (a,b) => a.map((v,i) => v + b[i]);
+const palAt = (p, x) => { const m = p.length, q = ((x%1)+1)%1*m, i = Math.floor(q); return mix3(p[i%m], p[(i+1)%m], q-i); };
+const hash01 = k => { const s = Math.sin(k*127.1)*43758.5453; return s - Math.floor(s); };
+function showFrame(name, t, bulbs, userCols){
+  const n = bulbs.length;
+  const pal = userCols.length >= 2 ? userCols : NEW_SHOW_PAL[name];
+  const xs = bulbs.map(b => b.x), ys = bulbs.map(b => b.y);
+  const x0 = Math.min(...xs), y0 = Math.min(...ys), w = Math.max(...xs)-x0 || 1, h = Math.max(...ys)-y0 || 1, span = Math.max(w,h);
+  const P = bulbs.map(b => [(b.x-x0)/w, (b.y-y0)/h]), T = bulbs.map(b => [(b.x-x0)/span, (b.y-y0)/span]);
+  const U = bulbs.map((_,i) => i/Math.max(n-1,1));
+  const out = [];
+  for(let i=0;i<n;i++){
+    const [x,y] = P[i], u = U[i];
+    let c = [0,0,0];
+    if(name === 'ripple'){
+      const k0 = Math.floor(t/1.1);
+      c = sc3(pal[(k0)%pal.length], 0.05);
+      for(let k=k0-2;k<=k0;k++){ if(k<0) continue; const o = T[Math.floor(hash01(k)*n)], r = (t-k*1.1)*0.6, d = Math.hypot(T[i][0]-o[0], T[i][1]-o[1]);
+        c = add3(c, sc3(pal[k%pal.length], Math.exp(-(((d-r)/0.09)**2)) * Math.max(0, 1-r/1.7))); }
+    } else if(name === 'searchlight'){
+      const ph = t*0.32, tr = (ph%1)*2, p = -0.15 + 1.3*(tr <= 1 ? tr : 2-tr), k = Math.floor(ph*2);
+      c = add3(sc3(pal[(k+1)%pal.length], 0.06), sc3(pal[k%pal.length], Math.exp(-(((x-p)/0.11)**2))));
+    } else if(name === 'lavalamp'){
+      const v = (Math.sin(x*5+t*0.9)+Math.sin(y*6-t*0.7)+Math.sin((x+y)*4+t*0.5)+Math.sin(Math.hypot(x-.5,y-.5)*9-t))/4;
+      c = sc3(palAt(pal, v*0.9 + t*0.03), 0.6 + 0.4*(v+1)/2);
+    } else if(name === 'dna'){
+      const a = (0.5+0.5*Math.cos(2*Math.PI*(2.5*u - t*0.55)))**3, b = (0.5+0.5*Math.cos(2*Math.PI*(2.5*u + t*0.55)))**3;
+      c = add3(add3(sc3(pal[0], a), sc3(pal[1], b)), sc3(W3, (a*b)**2*0.8));
+    } else if(name === 'bounce'){
+      const per = 2.4, k = Math.floor(t/per), tb = t%per, yb = Math.abs(Math.cos(Math.PI*tb/per*3)) ** 0.5 * Math.exp(-tb*0.9);
+      const pos = 1 - yb;
+      c = sc3(pal[k%pal.length], Math.exp(-(((u-pos)*(n-1)/Math.max(1.2,n/10))**2)));
+    } else if(name === 'synthwave'){
+      const beats = t*118/60, pump = 0.3 + 0.7*Math.exp(-(beats%1)*4), lx = (beats/4%1)*1.5 - 0.25;
+      c = add3(sc3(palAt(pal, u*0.8 + t*0.07), pump), sc3(W3, Math.exp(-(((x-lx)/0.05)**2))*0.9));
+    } else if(name === 'galaxy'){
+      c = sc3(palAt(pal, x*0.7 + y*0.5 + t*0.05 + 0.15*Math.sin(t*0.3+x*4)), 0.5);
+      const st = hash01(i*13.7 + Math.floor(t*1.5)); if(st > 0.86) c = add3(c, sc3(W3, Math.exp(-((t*1.5)%1)*3)));
+    } else if(name === 'stacker'){
+      const cyc = n + 2, k = Math.floor(t*1.6) % cyc, f = (t*1.6)%1;
+      if(k >= n){ c = (Math.floor(t*7)%2) ? W3 : [0,0,0]; }
+      else { if(i >= n-k) c = pal[(n-1-i)%pal.length]; if(i === Math.floor(f*(n-k))) c = pal[k%pal.length]; }
+    } else if(name === 'glitch'){
+      c = sc3(palAt(pal, u*0.6 + t*0.05), 0.75);
+      const ev = Math.floor(t/0.9), s = Math.floor(hash01(ev)*n);
+      if((t%0.9) < 0.35 && i >= s && i < s+3) c = [[255,0,0],[0,255,0],[0,0,255],W3][(Math.floor(t*25)+i)%4];
+    } else if(name === 'drop'){
+      const tc = t%14, cyc = Math.floor(t/14);
+      if(tc < 5.4){ const p = tc/6, head = (2*tc + 22*tc**3/108) % n, d = Math.min(Math.abs(i-head), n-Math.abs(i-head)), col = mix3(pal[cyc%pal.length], W3, p);
+        c = add3(sc3(col, 0.05+0.25*p), sc3(col, Math.max(0, 1-d*0.5))); }
+      else if(tc < 6) c = (Math.floor(tc*25)%2) ? [0,0,0] : W3;
+      else if(tc < 6.5) c = [0,0,0];
+      else { const d = tc-6.5, beats = d*128/60, b = Math.floor(beats); c = add3(sc3(pal[(b + i%2 + cyc)%pal.length], 0.25 + 0.75*Math.exp(-(beats%1)*3.5)), sc3(W3, Math.exp(-d/0.25))); }
+    }
+    out.push(`rgb(${c.map(v => Math.max(0, Math.min(255, Math.round(v)))).join(',')})`);
+  }
+  return out;
+}
 function renderSim(t){
   const bulbs = simLink.length ? [...simLink] : [...simBulbs].sort((a,b) => a.x - b.x);
   const n = bulbs.length;
   const col = sim.colors.length ? sim.colors : ['rgb(255,255,255)'];
+  if(NEW_SHOW_PAL[sim.effect] && n){
+    const userCols = col.map(s => (s.match(/\d+/g) || []).slice(0,3).map(Number)).filter(a => a.length === 3);
+    const frame = showFrame(sim.effect, t, bulbs, userCols.length >= 2 ? userCols : []);
+    frame.forEach((c, i) => { bulbs[i].el.style.background = c; bulbs[i].el.style.boxShadow = `0 0 14px ${c}`; });
+    return;
+  }
   for(let i=0;i<n;i++){
     let c = '#111';
     switch(sim.effect){
