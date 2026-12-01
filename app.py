@@ -23,7 +23,7 @@ from flask import Flask, jsonify, request, session, render_template_string
 app = Flask(__name__)
 
 API_BASE = "https://developer-api.govee.com"
-VERSION = "2.23.0"
+VERSION = "2.24.0"
 BUILD_DATE = "2026-11-30"
 
 # config/data dir vs bundled resource dir (PyInstaller onefile + Docker friendly)
@@ -101,27 +101,293 @@ app.secret_key = _load_secret()
 app.config["MAX_CONTENT_LENGTH"] = 16 * 1024 * 1024  # cap uploads / JSON bodies
 
 
+# ---- crash-safe JSON storage ----
+_STARTUP_WARNINGS = []          # logged once _log exists (it is defined further down)
+_json_lock = threading.RLock()
+
+
+def _load_json(name, default, validate=None):
+    """Read BASE_DIR/name. A corrupt or invalid file is set aside as name.corrupt-<time> and the
+    last good copy (name.bak) is used instead, so one bad save can't wipe your setup."""
+    p = os.path.join(BASE_DIR, name)
+    if not os.path.exists(p):
+        return default
+    for path in (p, p + ".bak"):
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            return validate(data) if validate else data
+        except FileNotFoundError:
+            continue
+        except Exception as e:
+            if path == p:
+                bad = f"{p}.corrupt-{time.strftime('%Y%m%d-%H%M%S')}"
+                try:
+                    import shutil
+                    shutil.copy2(p, bad)
+                except Exception:
+                    pass
+                _STARTUP_WARNINGS.append(f"{name} could not be read ({e}); saved a copy as "
+                                         f"{os.path.basename(bad)} and used the last good backup")
+    return default
+
+
+def _write_json(path, data):
+    """Atomic write: unique temp file + os.replace, keeping the previous version as .bak."""
+    import tempfile
+    import shutil
+    d = os.path.dirname(path) or "."
+    with _json_lock:
+        fd, tmp = tempfile.mkstemp(prefix=os.path.basename(path) + ".", suffix=".tmp", dir=d)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            if os.path.exists(path):
+                try:
+                    shutil.copy2(path, path + ".bak")
+                except Exception:
+                    pass
+            os.replace(tmp, path)
+        except Exception:
+            try:
+                os.remove(tmp)
+            except Exception:
+                pass
+            raise
+
+
+# ---- validators: everything loaded, restored from a backup or POSTed goes through these ----
+def _num(v, lo, hi, default=None):
+    try:
+        f = float(v)
+        if f != f:  # NaN
+            return default
+        return max(lo, min(hi, f))
+    except (TypeError, ValueError):
+        return default
+
+
+def _rgb(c):
+    if isinstance(c, (list, tuple)) and len(c) == 3:
+        try:
+            return [max(0, min(255, int(x))) for x in c]
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _ipv4(v):
+    import ipaddress
+    try:
+        return str(ipaddress.IPv4Address(str(v).strip()))
+    except ValueError:
+        return None
+
+
+def _v_layout(d):
+    out = {}
+    for k, v in (d.items() if isinstance(d, dict) else []):
+        if not isinstance(k, str) or not isinstance(v, dict):
+            continue
+        x, y = _num(v.get("x"), 0, 1), _num(v.get("y"), 0, 1)
+        if x is None or y is None:
+            continue
+        order = v.get("order")
+        out[k] = {"x": x, "y": y, "order": int(order) if isinstance(order, (int, float)) and not isinstance(order, bool) else None}
+    return out
+
+
+def _v_names(d):
+    return {k: v[:80] for k, v in (d.items() if isinstance(d, dict) else []) if isinstance(k, str) and isinstance(v, str)}
+
+
+def _v_lan(d):
+    out = {}
+    for k, v in (d.items() if isinstance(d, dict) else []):
+        ip = _ipv4(v)
+        if isinstance(k, str) and k.strip() and ip:
+            out[k.strip()] = ip
+    return out
+
+
+def _v_scenes(d):
+    out = {}
+    for name, state in (d.items() if isinstance(d, dict) else []):
+        if not isinstance(name, str) or not isinstance(state, dict):
+            continue
+        clean = {}
+        for ip, c in state.items():
+            ip2, c2 = _ipv4(ip), _rgb(c)
+            if ip2 and c2:
+                clean[ip2] = c2
+        out[name[:60]] = clean
+    return out
+
+
+def _v_schedule(s):
+    if not isinstance(s, dict):
+        return None
+    t = str(s.get("time", ""))
+    if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", t):
+        return None
+    days = s.get("days")
+    days = [int(x) for x in days if isinstance(x, int) and 0 <= x <= 6] if isinstance(days, list) else None
+    colors = [c for c in (_rgb(c) for c in (s.get("colors") or [])) if c] or [[255, 0, 0]]
+    eff = s.get("effect", "chase")
+    return {"id": str(s.get("id") or f"sch{int(time.time() * 1000)}")[:64], "time": t, "days": days or None,
+            "effect": eff if eff in EFFECTS else "chase", "colors": colors,
+            "step_ms": int(_num(s.get("step_ms", 400), 50, 60000, 400)),
+            "name": str(s.get("name", ""))[:60], "enabled": bool(s.get("enabled", True))}
+
+
+def _v_schedules(d):
+    return [x for x in (_v_schedule(s) for s in (d if isinstance(d, list) else [])) if x]
+
+
+def _v_theme(cfg):
+    if not isinstance(cfg, dict):
+        return None
+    effects = [e for e in (cfg.get("effects") or []) if isinstance(e, str) and e in EFFECTS]
+    palettes = []
+    for p in (cfg.get("palettes") or []):
+        if isinstance(p, list):
+            cols = [c for c in (_rgb(c) for c in p) if c]
+            if cols:
+                palettes.append(cols)
+    out = {"effects": effects, "palettes": palettes,
+           "order": [o for o in (cfg.get("order") or []) if isinstance(o, str)]}
+    if isinstance(cfg.get("interval"), (int, float)) and not isinstance(cfg.get("interval"), bool):
+        out["interval"] = int(_num(cfg["interval"], 3, 3600, 20))
+    if cfg.get("transition") in ("curtain", "blackout", "flash", "none"):
+        out["transition"] = cfg["transition"]
+    return out
+
+
+def _v_themes(d):
+    out = {}
+    for k, v in (d.items() if isinstance(d, dict) else []):
+        t = _v_theme(v)
+        if isinstance(k, str) and t is not None:
+            out[k[:40]] = t
+    return out
+
+
+def _v_automation(d):
+    d = d if isinstance(d, dict) else {}
+    out = dict(AUTOMATION_DEFAULTS)
+    out.update({k: bool(d[k]) for k in ("enabled", "on_at_sunset", "off_at_sunrise") if k in d})
+    for k, lo, hi in (("lat", -90, 90), ("lon", -180, 180)):
+        if k in d and _num(d[k], lo, hi) is not None:
+            out[k] = _num(d[k], lo, hi)
+    if isinstance(d.get("theme"), str):
+        out["theme"] = d["theme"][:40]
+    if d.get("effect") in EFFECTS:
+        out["effect"] = d["effect"]
+    cols = [c for c in (_rgb(c) for c in (d.get("colors") or [])) if c]
+    if cols:
+        out["colors"] = cols
+    if "step_ms" in d:
+        out["step_ms"] = int(_num(d["step_ms"], 50, 60000, 400))
+    for k in ("zip", "city", "state"):
+        if isinstance(d.get(k), str):
+            out[k] = d[k][:60]
+    return out
+
+
+AUTOMATION_DEFAULTS = {"enabled": False, "lat": 36.1699, "lon": -115.1398, "on_at_sunset": True,
+                       "off_at_sunrise": True, "theme": "", "effect": "solid",
+                       "colors": [[255, 200, 120]], "step_ms": 400}
+
+
+# ---- settings (port, extra allowed host names) ----
+def _v_settings(d):
+    d = d if isinstance(d, dict) else {}
+    port = d.get("port")
+    port = int(port) if isinstance(port, (int, float)) and not isinstance(port, bool) and 1024 <= port <= 65535 else None
+    hosts = [h.strip().lower()[:100] for h in (d.get("allowed_hosts") or []) if isinstance(h, str) and h.strip()]
+    return {"port": port, "allowed_hosts": hosts[:20]}
+
+
+SETTINGS = _load_json("settings.json", {"port": None, "allowed_hosts": []}, _v_settings)
+RUNNING_PORT = None  # set at startup
+
+
+# ---- PIN: stored as a salted PBKDF2 hash, with a lockout after repeated wrong guesses ----
 def _pin_path():
     return os.path.join(BASE_DIR, "pin.txt")
+
+
+def _hash_pin(pin, salt=None):
+    import hashlib
+    import secrets
+    salt = salt or secrets.token_hex(16)
+    h = hashlib.pbkdf2_hmac("sha256", pin.encode(), bytes.fromhex(salt), 200_000).hex()
+    return f"pbkdf2${salt}${h}"
+
+
+def _check_pin(pin, stored):
+    if not stored.startswith("pbkdf2$"):
+        return hmac.compare_digest(pin.encode(), stored.encode())
+    try:
+        _, salt, _h = stored.split("$")
+    except ValueError:
+        return False
+    return hmac.compare_digest(_hash_pin(pin, salt).encode(), stored.encode())
 
 
 def _load_pin():
     try:
         with open(_pin_path(), encoding="utf-8") as f:
-            return f.read().strip()
+            stored = f.read().strip()
     except Exception:
         return ""
+    if stored and not stored.startswith("pbkdf2$"):   # upgrade an old plain-text PIN in place
+        stored = _hash_pin(stored)
+        _save_pin(stored)
+    return stored
 
 
-def _save_pin(pin):
+def _save_pin(stored):
     try:
         with open(_pin_path(), "w", encoding="utf-8") as f:
-            f.write(pin)
+            f.write(stored)
     except Exception:
         pass
 
 
 PIN = _load_pin()
+_pin_fails = {}   # remote address -> (fail count, locked until)
+
+
+# ---- host check: blocks DNS-rebinding (a website pointing its own domain name at your PC) ----
+def _host_allowed(host):
+    import ipaddress
+    name = (host or "").rsplit(":", 1)[0].strip("[]").lower() if not (host or "").startswith("[") \
+        else (host or "")[1:].split("]")[0].lower()
+    if not name:
+        return True
+    try:
+        ipaddress.ip_address(name)
+        return True                                   # any IP address
+    except ValueError:
+        pass
+    if "." not in name:                               # localhost, "nas", "my-pc": single-label LAN names
+        return True
+    if name.endswith((".local", ".lan", ".home", ".internal", ".localhost", ".home.arpa", ".ts.net")):
+        return True
+    if name == socket.gethostname().lower() or name in SETTINGS.get("allowed_hosts", []):
+        return True
+    return False
+
+
+@app.before_request
+def _host_gate():
+    if not _host_allowed(request.host):
+        return jsonify(error=f"host '{request.host}' is not allowed — add it under ⚙️ Settings → "
+                             f"Allowed host names if you use a custom domain"), 403
+    return None
 
 
 @app.before_request
@@ -165,13 +431,23 @@ def api_auth_status():
 
 @app.route("/api/auth/login", methods=["POST"])
 def api_auth_login():
+    who = request.remote_addr or "?"
+    fails, until = _pin_fails.get(who, (0, 0.0))
+    if time.time() < until:
+        return jsonify(error=f"too many wrong PINs — try again in {int(until - time.time()) + 1}s"), 429
     body = request.get_json(force=True) or {}
     pin = str(body.get("pin", "")).strip()
-    if not PIN or hmac.compare_digest(pin.encode(), PIN.encode()):
+    if not PIN or _check_pin(pin, PIN):
+        _pin_fails.pop(who, None)
         session["authed"] = True
         _log("auth: unlocked")
         return jsonify(ok=True)
-    return jsonify(error="wrong PIN"), 401
+    fails += 1
+    # 5 free tries, then 30 s, 60 s, 120 s ... capped at 15 minutes
+    lock = min(900, 30 * 2 ** (fails - 5)) if fails >= 5 else 0
+    _pin_fails[who] = (fails, time.time() + lock)
+    _log(f"auth: wrong PIN from {who} ({fails})")
+    return jsonify(error="wrong PIN" + (f" — locked for {lock}s" if lock else "")), 401
 
 
 @app.route("/api/auth/set", methods=["POST"])
@@ -183,8 +459,10 @@ def api_auth_set():
     pin = str(body.get("pin", "")).strip()
     if not pin:
         return jsonify(error="PIN cannot be empty"), 400
-    PIN = pin
-    _save_pin(pin)
+    if len(pin) < 4:
+        return jsonify(error="use at least 4 digits"), 400
+    PIN = _hash_pin(pin)
+    _save_pin(PIN)
     session["authed"] = True
     _log("auth: PIN set")
     return jsonify(ok=True)
@@ -243,16 +521,13 @@ def get_state(device, model):
 LAN_PORT = 4003
 
 
-def _load_lan_map():
-    p = os.path.join(BASE_DIR, "lan_devices.json")
-    try:
-        with open(p) as f:
-            return json.load(f)  # {device_id: ip}
-    except Exception:
-        return {}
+LAN_MAP = _load_json("lan_devices.json", {}, _v_lan)  # {device_id: ip}
 
 
-LAN_MAP = _load_lan_map()
+def _known_ip(ip):
+    """Only send LAN commands to bulbs PrismLume knows about (not to any address a request names)."""
+    ip = _ipv4(ip)
+    return ip if ip and ip in LAN_MAP.values() else None
 
 # last-known LAN state per bulb ip — served by /api/current so the dashboard mirrors live colors
 CURRENT = {}
@@ -1312,6 +1587,9 @@ def api_lan_control():
     val = cmd.get("value")
     if not ip or not name:
         return jsonify(error="ip and cmd.name are required"), 400
+    ip = _known_ip(ip)
+    if not ip:
+        return jsonify(error="unknown bulb — add it first"), 404
     if name == "color":
         if not isinstance(val, dict) or not all(isinstance(val.get(k), int) for k in ("r", "g", "b")):
             return jsonify(error="color needs {r,g,b} ints"), 400
@@ -1376,8 +1654,11 @@ def _clean_colors(colors, default=((255, 0, 0),)):
     return out or [list(c) for c in default]
 
 
+_effect_name = None
+
+
 def start_effect(ips, effect, colors, step_ms):
-    global _effect_thread
+    global _effect_thread, _effect_name
     colors = _clean_colors(colors)
     step_ms = _clean_step(step_ms)
     ips = [ip for ip in (ips or []) if isinstance(ip, str)]
@@ -1389,6 +1670,7 @@ def start_effect(ips, effect, colors, step_ms):
         if _effect_thread and _effect_thread.is_alive():
             _effect_thread.join(timeout=2)
         _effect_stop.clear()
+        _effect_name = effect
         _effect_thread = threading.Thread(target=_run_effect, args=(ips, effect, colors, step_ms), daemon=True)
         _effect_thread.start()
 
@@ -1402,6 +1684,9 @@ def api_effect_start():
     step_ms = _clean_step(body.get("step_ms", 400))
     if not ips or not isinstance(ips, list):
         return jsonify(error="ips is required"), 400
+    ips = [ip for ip in (_known_ip(i) for i in ips) if ip]
+    if not ips:
+        return jsonify(error="none of those bulbs are known"), 400
     if effect not in EFFECTS:
         return jsonify(error=f"unknown effect: {effect}"), 400
     if not isinstance(colors, list) or not colors:
@@ -1410,6 +1695,14 @@ def api_effect_start():
     _log(f"effect start: {effect} ({len(ips)} bulbs)")
     start_effect(ips, effect, colors, step_ms)
     return jsonify(started=True, effect=effect, ips=len(ips), step_ms=step_ms)
+
+
+@app.route("/api/effect/status")
+def api_effect_status():
+    """What's running right now, so the page shows the right Start/Stop state after a reload."""
+    running = bool(_effect_thread and _effect_thread.is_alive() and not _effect_stop.is_set())
+    return jsonify(running=running, effect=_effect_name if running else None,
+                   party=PARTY_NOW.get("theme"))
 
 
 @app.route("/api/effect/stop", methods=["POST"])
@@ -1698,6 +1991,7 @@ def api_party_themes_save():
         if transition not in TRANSITIONS:
             return jsonify(error=f"transition must be one of {', '.join(TRANSITIONS)}"), 400
         PARTY_THEMES[name]["transition"] = transition
+    PARTY_THEMES[name] = _v_theme(PARTY_THEMES[name])   # drop unknown effects / bad colours
     _write_json(os.path.join(BASE_DIR, "party.json"), PARTY_THEMES)
     return jsonify(saved=True, name=name)
 
@@ -1723,24 +2017,8 @@ def api_lan_chase_stop():
 
 
 # ---- visual layout dashboard (drag & drop) ----
-def _load_json(name, default):
-    p = os.path.join(BASE_DIR, name)
-    try:
-        with open(p) as f:
-            return json.load(f)
-    except Exception:
-        return default
-
-
-def _write_json(path, data):
-    tmp = path + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(data, f, indent=2)
-    os.replace(tmp, path)
-
-
-LAYOUT = _load_json("layout.json", {})
-NAMES = _load_json("names.json", {})
+LAYOUT = _load_json("layout.json", {}, _v_layout)
+NAMES = _load_json("names.json", {}, _v_names)
 
 
 def refresh_names():
@@ -1751,8 +2029,7 @@ def refresh_names():
             dev = d.get("device"); name = d.get("deviceName")
             if dev and name and dev not in NAMES:
                 NAMES[dev] = name
-        with open(os.path.join(BASE_DIR, "names.json"), "w") as f:
-            json.dump(NAMES, f, indent=2)
+        _write_json(os.path.join(BASE_DIR, "names.json"), NAMES)
     except Exception:
         pass
 
@@ -1782,9 +2059,8 @@ def api_layout_save():
     data = request.get_json(force=True)
     if not isinstance(data, dict):
         return jsonify(error="layout must be a {device_id: {x, y, order}} object"), 400
-    LAYOUT = data
-    with open(os.path.join(BASE_DIR, "layout.json"), "w") as f:
-        json.dump(LAYOUT, f, indent=2)
+    LAYOUT = _v_layout(data)   # bad entries are dropped instead of breaking every page
+    _write_json(os.path.join(BASE_DIR, "layout.json"), LAYOUT)
     return jsonify(saved=True, count=len(LAYOUT))
 
 
@@ -1906,7 +2182,7 @@ for _name, _pal in shows.PALETTES.items():  # the new colour palettes, as one-ta
 PRESETS = _load_json("presets.json", DEFAULT_PRESETS)
 for _k, _v in DEFAULT_PRESETS.items():
     PRESETS.setdefault(_k, _v)
-PARTY_THEMES = _load_json("party.json", DEFAULT_PARTY_THEMES)
+PARTY_THEMES = _load_json("party.json", _v_themes(DEFAULT_PARTY_THEMES), _v_themes)
 for _k, _v in DEFAULT_PARTY_THEMES.items():
     PARTY_THEMES.setdefault(_k, _v)  # new default themes always appear, even with a saved party.json
 
@@ -2087,7 +2363,7 @@ def _ordered_ips_for_theme(cfg):
     return ips
 
 
-SCHEDULES = _load_json("schedules.json", [])
+SCHEDULES = _load_json("schedules.json", [], _v_schedules)
 
 
 def _save_schedules():
@@ -2139,19 +2415,19 @@ def api_schedules():
 @app.route("/api/schedules", methods=["POST"])
 def api_schedules_add():
     body = request.get_json(force=True) or {}
-    given_id = (body.get("id") or "").strip() or None
-    sch = {
+    given_id = (str(body.get("id") or "")).strip() or None
+    sch = _v_schedule({
         "id": given_id or f"sch{int(time.time()*1000)}",
         "time": body.get("time", ""),
         "days": body.get("days"),
         "effect": body.get("effect", "chase"),
         "colors": body.get("colors", [[255, 0, 0]]),
-        "step_ms": _clean_step(body.get("step_ms", 400)),
+        "step_ms": body.get("step_ms", 400),
         "name": body.get("name", ""),
         "enabled": True,
-    }
-    if not sch["time"]:
-        return jsonify(error="time (HH:MM) is required"), 400
+    })
+    if not sch:
+        return jsonify(error="time must be HH:MM (24-hour)"), 400
     if given_id:
         for i, s in enumerate(SCHEDULES):
             if s.get("id") == given_id:
@@ -2186,25 +2462,19 @@ def api_schedules_toggle(sid):
 
 
 # ---- sunrise/sunset automation (dusk → dawn) ----
-AUTOMATION = _load_json("automation.json", {
-    "enabled": False,
-    "lat": 36.1699,
-    "lon": -115.1398,
-    "on_at_sunset": True,
-    "off_at_sunrise": True,
-    "theme": "",
-    "effect": "solid",
-    "colors": [[255, 200, 120]],
-    "step_ms": 400,
-})
+AUTOMATION = _load_json("automation.json", dict(AUTOMATION_DEFAULTS), _v_automation)
 
-_sun_cache = {"date": None, "sunrise": None, "sunset": None}
+_sun_cache = {"date": None, "sunrise": None, "sunset": None, "failed_at": 0.0}
 
 
 def _get_sun_times(lat, lon):
     import datetime as _dt
     today = _dt.date.today()
     if _sun_cache["date"] == today and _sun_cache["sunrise"] is not None:
+        return _sun_cache["sunrise"], _sun_cache["sunset"]
+    # offline: don't hang the scheduler for 10 s every 20 s — retry every 10 minutes,
+    # and keep using yesterday's times meanwhile (they're within a couple of minutes)
+    if time.time() - _sun_cache["failed_at"] < 600:
         return _sun_cache["sunrise"], _sun_cache["sunset"]
     try:
         r = requests.get("https://api.sunrise-sunset.org/json",
@@ -2217,10 +2487,11 @@ def _get_sun_times(lat, lon):
             return local.hour * 60 + local.minute
         sunrise = to_min(d["sunrise"])
         sunset = to_min(d["sunset"])
-        _sun_cache.update({"date": today, "sunrise": sunrise, "sunset": sunset})
+        _sun_cache.update({"date": today, "sunrise": sunrise, "sunset": sunset, "failed_at": 0.0})
         return sunrise, sunset
     except Exception:
-        return None, None
+        _sun_cache["failed_at"] = time.time()
+        return _sun_cache["sunrise"], _sun_cache["sunset"]
 
 
 _auto_on = False
@@ -2280,9 +2551,11 @@ def api_automation():
 def api_automation_set():
     global AUTOMATION
     body = request.get_json(force=True) or {}
+    merged = dict(AUTOMATION)
     for k in ("enabled", "lat", "lon", "on_at_sunset", "off_at_sunrise", "theme", "effect", "colors", "step_ms", "zip", "city", "state"):
         if k in body:
-            AUTOMATION[k] = body[k]
+            merged[k] = body[k]
+    AUTOMATION = _v_automation(merged)
     _write_json(os.path.join(BASE_DIR, "automation.json"), AUTOMATION)
     return jsonify(saved=True, automation=AUTOMATION)
 
@@ -2306,7 +2579,7 @@ def api_geocode():
 
 
 # ---- scenes (save/recall per-bulb colors) + trigger URL ----
-SCENES = _load_json("scenes.json", {})
+SCENES = _load_json("scenes.json", {}, _v_scenes)
 
 
 def _save_scenes():
@@ -2328,7 +2601,10 @@ def api_scenes_save():
         return jsonify(error="name and state are required"), 400
     if any(c in name for c in "/?#"):
         return jsonify(error="name cannot contain / ? #"), 400
-    SCENES[name] = state
+    state = _v_scenes({name: state}).get(name[:60]) or {}
+    if not state:
+        return jsonify(error="state must be {ip: [r, g, b]}"), 400
+    SCENES[name[:60]] = state
     _save_scenes()
     return jsonify(saved=True, name=name, bulbs=len(state))
 
@@ -2348,10 +2624,13 @@ def api_scenes_apply(name):
     state = SCENES.get(name)
     if not state:
         return jsonify(error="scene not found"), 404
+    n = 0
     for ip, rgb in state.items():
-        lan_turn(ip, True)
-        lan_color(ip, rgb)
-    return jsonify(applied=True, name=name, bulbs=len(state))
+        if _known_ip(ip):
+            lan_turn(ip, True)
+            lan_color(ip, rgb)
+            n += 1
+    return jsonify(applied=True, name=name, bulbs=n)
 
 
 @app.route("/api/trigger_url/<name>")
@@ -2370,8 +2649,9 @@ def trigger_scene(name):
     if not state:
         return jsonify(error="unknown trigger"), 404
     for ip, rgb in state.items():
-        lan_turn(ip, True)
-        lan_color(ip, rgb)
+        if _known_ip(ip):
+            lan_turn(ip, True)
+            lan_color(ip, rgb)
     return jsonify(applied=True, name=name)
 
 
@@ -2542,21 +2822,166 @@ def api_backup_restore():
     global LAYOUT, NAMES, SCENES, SCHEDULES, PARTY_THEMES, AUTOMATION, LAN_MAP
     body = request.get_json(force=True) or {}
     restored = []
+    # every section is validated first: a hand-edited or old backup can't break the app
     if isinstance(body.get("layout"), dict):
-        LAYOUT = body["layout"]; _write_json(os.path.join(BASE_DIR, "layout.json"), LAYOUT); restored.append("layout")
+        LAYOUT = _v_layout(body["layout"]); _write_json(os.path.join(BASE_DIR, "layout.json"), LAYOUT); restored.append("layout")
     if isinstance(body.get("names"), dict):
-        NAMES = body["names"]; _write_json(os.path.join(BASE_DIR, "names.json"), NAMES); restored.append("names")
+        NAMES = _v_names(body["names"]); _write_json(os.path.join(BASE_DIR, "names.json"), NAMES); restored.append("names")
     if isinstance(body.get("scenes"), dict):
-        SCENES = body["scenes"]; _write_json(os.path.join(BASE_DIR, "scenes.json"), SCENES); restored.append("scenes")
+        SCENES = _v_scenes(body["scenes"]); _write_json(os.path.join(BASE_DIR, "scenes.json"), SCENES); restored.append("scenes")
     if isinstance(body.get("schedules"), list):
-        SCHEDULES = body["schedules"]; _write_json(os.path.join(BASE_DIR, "schedules.json"), SCHEDULES); restored.append("schedules")
+        SCHEDULES = _v_schedules(body["schedules"]); _write_json(os.path.join(BASE_DIR, "schedules.json"), SCHEDULES); restored.append("schedules")
     if isinstance(body.get("party_themes"), dict):
-        PARTY_THEMES = body["party_themes"]; _write_json(os.path.join(BASE_DIR, "party.json"), PARTY_THEMES); restored.append("party_themes")
+        PARTY_THEMES = _v_themes(body["party_themes"]); _write_json(os.path.join(BASE_DIR, "party.json"), PARTY_THEMES); restored.append("party_themes")
     if isinstance(body.get("automation"), dict):
-        AUTOMATION = body["automation"]; _write_json(os.path.join(BASE_DIR, "automation.json"), AUTOMATION); restored.append("automation")
+        AUTOMATION = _v_automation(body["automation"]); _write_json(os.path.join(BASE_DIR, "automation.json"), AUTOMATION); restored.append("automation")
     if isinstance(body.get("lan_devices"), dict):
-        LAN_MAP = body["lan_devices"]; _write_json(os.path.join(BASE_DIR, "lan_devices.json"), LAN_MAP); restored.append("lan_devices")
+        LAN_MAP = _v_lan(body["lan_devices"]); _write_json(os.path.join(BASE_DIR, "lan_devices.json"), LAN_MAP); restored.append("lan_devices")
     return jsonify(restored=restored)
+
+
+# ---- settings: port + allowed host names, phone link / QR code, self-restart ----
+PORT_NOTE = None   # set at startup if the saved port was busy
+
+
+def _port_free(p):
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.bind(("0.0.0.0", p))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+def _lan_addresses():
+    """Addresses a phone can use: the one this PC uses on the home network, plus Tailscale.
+    Virtual adapters (Hyper-V, WSL, Docker, VPNs) are left out — a phone can't reach them."""
+    import ipaddress
+    out = []
+    try:  # the address used to reach the network (connect on UDP sends no packets)
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("192.0.2.1", 9))
+        primary = s.getsockname()[0]
+        s.close()
+        if not primary.startswith("127."):
+            out.append({"ip": primary, "kind": "Home Wi-Fi"})
+    except OSError:
+        pass
+    try:
+        tailnet = ipaddress.ip_network("100.64.0.0/10")
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if ipaddress.ip_address(ip) in tailnet and ip not in [o["ip"] for o in out]:
+                out.append({"ip": ip, "kind": "Tailscale (works away from home)"})
+    except OSError:
+        pass
+    return out
+
+
+def _current_port():
+    if RUNNING_PORT:
+        return RUNNING_PORT
+    try:
+        return int((request.host or "").rsplit(":", 1)[1])
+    except (IndexError, ValueError):
+        return 80
+
+
+@app.route("/api/settings")
+def api_settings():
+    port = _current_port()
+    return jsonify(port=port, saved_port=SETTINGS.get("port"), env_port=os.environ.get("PORT") or None,
+                   allowed_hosts=SETTINGS.get("allowed_hosts", []), note=PORT_NOTE,
+                   docker=os.path.exists("/.dockerenv"),
+                   links=[{"kind": a["kind"], "url": f"http://{a['ip']}:{port}"} for a in _lan_addresses()])
+
+
+@app.route("/api/qr")
+def api_qr():
+    """QR code (SVG) for one of this app's own phone links."""
+    text = request.args.get("text", "")
+    if not re.fullmatch(r"http://[0-9.]+:\d{2,5}(/[a-z]*)?", text):
+        return jsonify(error="only PrismLume links can be turned into a QR code"), 400
+    try:
+        import segno
+    except ImportError:
+        return jsonify(error="QR codes need the 'segno' package"), 501
+    import io
+    from flask import Response
+    buf = io.BytesIO()   # a full SVG document (with xmlns) so browsers can show it as an <img>
+    segno.make(text, error="m").save(buf, kind="svg", scale=6, dark="#0b0f1e", light="#ffffff",
+                                     border=2, xmldecl=False)
+    return Response(buf.getvalue(), mimetype="image/svg+xml")
+
+
+@app.route("/api/settings", methods=["POST"])
+def api_settings_save():
+    global SETTINGS
+    body = request.get_json(force=True) or {}
+    new = dict(SETTINGS)
+    if "allowed_hosts" in body:
+        hosts = body["allowed_hosts"]
+        if isinstance(hosts, str):
+            hosts = [h for h in re.split(r"[\s,]+", hosts) if h]
+        new["allowed_hosts"] = hosts
+    restart = False
+    if "port" in body:
+        p = body["port"]
+        if p in (None, "", 0, "auto"):
+            new["port"] = None
+        else:
+            try:
+                p = int(p)
+            except (TypeError, ValueError):
+                return jsonify(error="port must be a number"), 400
+            if not 1024 <= p <= 65535:
+                return jsonify(error="pick a port between 1024 and 65535"), 400
+            if p != _current_port() and not _port_free(p):
+                return jsonify(error=f"port {p} is already in use by another program — try another"), 409
+            new["port"] = p
+        restart = new["port"] is not None and new["port"] != _current_port()
+    SETTINGS = _v_settings(new)
+    _write_json(os.path.join(BASE_DIR, "settings.json"), SETTINGS)
+    _log(f"settings saved: port={SETTINGS['port']} hosts={SETTINGS['allowed_hosts']}")
+    if restart:
+        if os.environ.get("PORT"):
+            return jsonify(saved=True, restarting=False,
+                           note="Saved, but the PORT environment variable overrides it (Docker: change PORT in docker-compose.yml).")
+        threading.Timer(1.0, _restart_self).start()
+    return jsonify(saved=True, restarting=restart, port=SETTINGS["port"] or _current_port())
+
+
+def _restart_self():
+    """Start a fresh copy of PrismLume (picking up the new port), then exit this one."""
+    import subprocess
+    _log("restarting to apply settings")
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("_MEI", "_PYI"))}
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    if getattr(sys, "frozen", False) and os.name == "nt":
+        exe = os.path.abspath(sys.executable)
+        script = os.path.join(os.path.dirname(exe), "prismlume-restart.ps1")
+        ps = f"""$ErrorActionPreference = 'SilentlyContinue'
+$ids = @({os.getpid()})
+$parent = Get-Process -Id {os.getppid()}
+if ($parent -and $parent.Path -eq {_ps_quote(exe)}) {{ $ids += $parent.Id }}
+Wait-Process -Id $ids -Timeout 30
+Start-Process -FilePath {_ps_quote(exe)} -WorkingDirectory {_ps_quote(os.path.dirname(exe))}
+Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force
+"""
+        with open(script, "w", encoding="utf-8-sig") as f:
+            f.write(ps)
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        subprocess.Popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden",
+                          "-File", script], creationflags=flags, close_fds=True, env=env)
+    else:
+        # running from source: start the new copy after this one has released its port
+        code = ("import os,sys,time,subprocess\n"
+                f"time.sleep(2)\nsubprocess.Popen([{sys.executable!r}] + {sys.argv!r}, cwd={os.getcwd()!r})\n")
+        subprocess.Popen([sys.executable, "-c", code], env=env, close_fds=True)
+    time.sleep(0.5)
+    os._exit(0)
 
 
 def _find_free_port(start=8813, tries=40):
@@ -2641,11 +3066,37 @@ def _run_tray(port):
     icon.run()
 
 
+def _cli_scan():
+    """`python app.py --scan` (or PrismLume.exe --scan): list Govee bulbs with LAN Control on."""
+    found = _lan_scan()
+    if _last_scan_error:
+        print("Scan problem:", _last_scan_error)
+    if not found:
+        print("No bulbs found. Turn on LAN Control for each bulb in the Govee app, and make sure "
+              "this computer is on the same Wi-Fi (UDP port 4002 must be allowed in).")
+    for dev, ip in sorted(found.items(), key=lambda kv: kv[1]):
+        print(f"{ip:15s}  {dev}  {NAMES.get(dev, '')}")
+    return 0 if found else 1
+
+
+if __name__ == "__main__" and "--scan" in sys.argv:
+    sys.exit(_cli_scan())
+
 if __name__ == "__main__":
     try:
+        for _w in _STARTUP_WARNINGS:
+            _log("warning: " + _w)
+        # port: PORT environment variable > ⚙️ Settings > first free port from 8813
         _port = int(os.environ.get("PORT", "0") or "0")
+        if _port <= 0 and SETTINGS.get("port"):
+            if _port_free(SETTINGS["port"]):
+                _port = SETTINGS["port"]
+            else:
+                PORT_NOTE = f"Port {SETTINGS['port']} from Settings was busy, so PrismLume used another one."
+                _log("warning: " + PORT_NOTE)
         if _port <= 0:
             _port = _find_free_port()
+        RUNNING_PORT = _port
         _log(f"starting on port {_port}")
         threading.Thread(target=_scheduler_loop, daemon=True).start()
         threading.Thread(target=_rediscover_loop, daemon=True).start()

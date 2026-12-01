@@ -226,6 +226,16 @@
   .wheelbox{ display:flex; align-items:center; gap:6px; }
   #colorWheel{ width:76px; height:76px; border-radius:50%; cursor:crosshair; touch-action:none; border:2px solid rgba(255,255,255,0.3); box-shadow:0 0 12px rgba(0,0,0,0.45); }
   #wheelSwatch{ width:30px; height:30px; border-radius:8px; border:2px solid rgba(255,255,255,0.6); cursor:grab; background:#fff; box-shadow:0 2px 8px rgba(0,0,0,0.4); }
+  #wheelSwatch.painting{ border-color:#fff; box-shadow:0 0 0 3px #6b8cff, 0 0 16px #6b8cff; }
+  body.painting .bulb{ cursor:copy; }
+  /* settings window */
+  .set-links{ display:flex; flex-direction:column; gap:8px; }
+  .set-link{ display:flex; align-items:center; gap:12px; padding:10px 12px; border-radius:12px; border:1px solid var(--stroke); background:rgba(255,255,255,0.04); }
+  .set-link img{ width:112px; height:112px; border-radius:8px; background:#fff; flex-shrink:0; }
+  .set-link code{ font-size:14px; user-select:all; word-break:break-all; }
+  .set-row{ display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:6px; }
+  .set-row input{ width:130px; }
+  .set-note{ font-size:12px; color:var(--ink-dim); margin-top:6px; }
   #wheelSwatch:active{ cursor:grabbing; }
 
   /* yard */
@@ -813,6 +823,7 @@
   <button class="off" onclick="openScenes()" data-tip="Save and recall lighting scenes">💾 Scenes</button>
   <button class="off" onclick="openAdd()" data-tip="Add a bulb by its IP address">➕ Add</button>
   <button class="off" onclick="openHelp()" data-tip="How to use PrismLume">❓ Help</button>
+  <button class="off" onclick="openSettings()" data-tip="Port, phone link and other settings">⚙️ Settings</button>
   <button class="off" id="sbToggle" onclick="toggleSidebar()" aria-pressed="true" data-tip="Show or hide the lights panel on the left">☰ Lights</button>
 </header>
 
@@ -887,6 +898,32 @@
       <button id="schedCancelBtn" class="small ghost" onclick="cancelEditSchedule()" data-tip="Cancel editing" style="display:none;">Cancel</button>
     </div>
     <div id="schedList" class="list"></div>
+  </div>
+</div>
+
+<!-- settings: phone link + QR, port, allowed host names -->
+<div id="settingsModal" class="modal">
+  <div class="sheet">
+    <button class="close-x" onclick="document.getElementById('settingsModal').style.display='none'" data-tip="Close">✕</button>
+    <h3><span>⚙️</span> Settings</h3>
+
+    <div class="modal-sub"><b>📱 Open on your phone</b> — connect the phone to the same Wi-Fi, then scan the code or type the address. Add it to your home screen to use it like an app.</div>
+    <div id="setLinks" class="set-links"></div>
+
+    <div class="modal-sub" style="margin-top:16px;"><b>🔌 Port</b> — the number at the end of the address. Pick a fixed one so your phone bookmark never changes. PrismLume restarts to apply it (the lights pause for a few seconds).</div>
+    <div class="set-row">
+      <input id="setPort" type="number" min="1024" max="65535" placeholder="Automatic" aria-label="Port">
+      <button onclick="savePort()">Save port</button>
+      <button class="ghost" onclick="document.getElementById('setPort').value=''; savePort()" data-tip="Go back to picking a free port automatically">Automatic</button>
+    </div>
+    <div id="setPortNote" class="set-note"></div>
+
+    <div class="modal-sub" style="margin-top:16px;"><b>🌐 Allowed host names</b> — only needed if you open PrismLume through your own domain name (for example behind a reverse proxy). IP addresses, local names and Tailscale names always work.</div>
+    <div class="set-row">
+      <input id="setHosts" type="text" placeholder="lights.example.com" style="flex:1; min-width:200px;" aria-label="Allowed host names">
+      <button onclick="saveHosts()">Save</button>
+    </div>
+    <div id="setHostsNote" class="set-note"></div>
   </div>
 </div>
 
@@ -1047,16 +1084,14 @@
 let bulbs = [];        // {id, name, ip, x, y, el, color}
 let palette = [[0,200,0],[255,0,0],[0,70,255],[140,0,220],[255,200,0],[255,255,255],[255,80,180]];
 let chasing = false;
-let chaseTimer = null;
-let chaseIdx = 0, chaseLap = 0;
 let selected = null;
+let paintMode = false;   // tap the colour swatch, then tap bulbs to paint them (works on phones)
 let linkMode = false, linkSeq = [];
 
 const yard = document.getElementById('yard');
 const panel = document.getElementById('panel');
 
 function css(rgb){ return `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`; }
-function hexToRgb(h){ return [parseInt(h.slice(1,3),16),parseInt(h.slice(3,5),16),parseInt(h.slice(5,7),16)]; }
 function esc(v){ return String(v == null ? '' : v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
 // for '...' JS strings inside double-quoted onclick="..." attributes: JS-escape, then HTML-escape
 // (the browser HTML-decodes the attribute before parsing the JS, so both layers are needed)
@@ -1352,6 +1387,7 @@ function addManual(){
 // ---- drag ----
 let dragState = null;
 function startDrag(e, b, el){
+  if(paintMode){ paintBulb(b, wheelColor.slice()); e.preventDefault(); return; }
   if(chasing) return;
   selected = b;
   dragState = {b, el, offX:0, offY:0};
@@ -1446,7 +1482,8 @@ async function api(path, body){
 function setColor(h){
   if(!selected) return;
   const rgb = hexToRgb(h);
-  api('/api/lan/control', {ip:selected.ip, cmd:{name:'color', value:{r:rgb[0],g:rgb[1],b:rgb[2]}}});
+  selected.color = rgb;
+  sendColorThrottled(selected.ip, rgb);   // the picker fires on every tiny move
   setBulbColor(selected, rgb);
 }
 function togglePower(){
@@ -1462,9 +1499,22 @@ async function toggleAllPower(){
   const btn = document.getElementById('allOnBtn');
   if(btn) btn.textContent = target ? '💡 All Off' : '💡 All On';
 }
+// brightness slider: at most one request in flight per bulb, always ending on the latest value
+const _brightQ = {};
 function setBright(v){
   if(!selected) return;
-  api('/api/lan/control', {ip:selected.ip, cmd:{name:'brightness', value:parseInt(v)}});
+  const ip = selected.ip;
+  const q = _brightQ[ip] || (_brightQ[ip] = {busy:false, next:null});
+  q.next = parseInt(v);
+  if(q.busy) return;
+  (async function drain(){
+    q.busy = true;
+    while(q.next != null){
+      const b = q.next; q.next = null;
+      try{ await api('/api/lan/control', {ip, cmd:{name:'brightness', value:b}}); }catch(_){}
+    }
+    q.busy = false;
+  })();
 }
 async function renameSelected(name){
   if(!selected) return;
@@ -1612,8 +1662,21 @@ let wheelDragging = false;
   const _ws = document.getElementById('wheelSwatch');
   if(_ws){
     _ws.addEventListener('dragstart', e => { e.dataTransfer.setData('text/plain', wheelColor.join(',')); e.dataTransfer.effectAllowed = 'copy'; });
+    // tap (or click) the swatch: paint mode — every bulb you tap gets this colour; tap again to stop
+    _ws.addEventListener('click', () => setPaintMode(!paintMode));
+    _ws.title = 'Drag onto a bulb to paint it — or tap, then tap bulbs (works on phones)';
   }
 })();
+function setPaintMode(on){
+  paintMode = on;
+  const sw = document.getElementById('wheelSwatch');
+  if(sw) sw.classList.toggle('painting', on);
+  const hint = document.getElementById('hint');
+  if(hint) hint.textContent = on ? '🖌 Paint mode: tap bulbs to paint them · tap the swatch again to stop'
+                                 : 'drag bulbs to reorder the chain · effects run along it';
+  document.body.classList.toggle('painting', on);
+}
+document.addEventListener('keydown', e => { if(e.key === 'Escape' && paintMode) setPaintMode(false); });
 
 // ---- chase ----
 function chaseOrderIps(){
@@ -1632,27 +1695,10 @@ async function toggleEffect(){
 async function stopChase(){
   if(chasing){ await api('/api/effect/stop', {}); }
   chasing = false;
-  clearInterval(chaseTimer); chaseTimer = null;
   const b = document.getElementById('chaseBtn');
   b.textContent = 'Start';
   b.classList.remove('active');
   bulbs.forEach(b => { b.el.classList.remove('on'); setBulbColor(b, b.color); });
-}
-function startLocalMirror(step){
-  const order = sorted();
-  clearInterval(chaseTimer);
-  chaseTimer = setInterval(() => {
-    order.forEach((b, i) => {
-      if(i === chaseIdx){
-        b.el.classList.add('on');
-        setBulbColor(b, palette[(i + chaseLap) % palette.length]);
-      } else {
-        b.el.classList.remove('on');
-      }
-    });
-    chaseIdx = (chaseIdx + 1) % order.length;
-    if(chaseIdx === 0) chaseLap++;
-  }, step);
 }
 
 // ---- presets ----
@@ -2307,10 +2353,6 @@ function stopSim(){
   });
   document.getElementById('simStatus').textContent = 'Preview stopped.';
 }
-function togglePreview(name){
-  if(sim.running && sim.theme === name){ stopSim(); }
-  else { startSim(name); }
-}
 
 async function openBuilder(){
   document.getElementById('partyModal').style.display = 'none';
@@ -2621,6 +2663,76 @@ async function applyUpdate(){
   })();
 }
 checkUpdates();
+
+// ---- settings: phone links + QR codes, port, allowed host names ----
+async function openSettings(){
+  document.getElementById('settingsModal').style.display = 'flex';
+  let s = {};
+  try{ s = await (await fetch('/api/settings')).json(); }catch(e){}
+  const links = document.getElementById('setLinks');
+  links.innerHTML = '';
+  (s.links || []).forEach(l => {
+    const row = document.createElement('div'); row.className = 'set-link';
+    const img = document.createElement('img'); img.alt = 'QR code for ' + l.url;
+    img.src = '/api/qr?text=' + encodeURIComponent(l.url + '/layout');
+    const info = document.createElement('div');
+    const k = document.createElement('div'); k.className = 'set-note'; k.style.marginTop = '0'; k.textContent = l.kind;
+    const c = document.createElement('code'); c.textContent = l.url;
+    info.appendChild(k); info.appendChild(c);
+    row.appendChild(img); row.appendChild(info);
+    links.appendChild(row);
+  });
+  if(!(s.links || []).length) links.textContent = 'Could not find this computer\'s network address.';
+  document.getElementById('setPort').value = s.saved_port || '';
+  document.getElementById('setPort').placeholder = 'Automatic (now ' + (s.port || '?') + ')';
+  let note = `Running on port ${s.port}. ` + (s.saved_port ? `Fixed to ${s.saved_port}.` : 'Picked automatically — it can change if another program takes it.');
+  if(s.env_port) note += ' The PORT environment variable is set, which overrides this setting.';
+  if(s.docker) note += ' In Docker, change PORT in docker-compose.yml instead.';
+  if(s.note) note += ' ⚠️ ' + s.note;
+  document.getElementById('setPortNote').textContent = note;
+  document.getElementById('setHosts').value = (s.allowed_hosts || []).join(', ');
+}
+async function postSettings(body){
+  const r = await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
+  return {ok: r.ok, d: await r.json()};
+}
+async function savePort(){
+  const raw = document.getElementById('setPort').value.trim();
+  const note = document.getElementById('setPortNote');
+  const {ok, d} = await postSettings({port: raw ? parseInt(raw) : null});
+  if(!ok){ note.textContent = '⚠️ ' + (d.error || 'could not save'); return; }
+  if(d.note){ note.textContent = d.note; return; }
+  if(!d.restarting){ note.textContent = 'Saved.'; return; }
+  // PrismLume restarts on the new port: wait for it, then move this page over
+  const url = `${location.protocol}//${location.hostname}:${d.port}/layout`;
+  note.textContent = `Restarting on port ${d.port}… this page will move to ${url}`;
+  const t0 = Date.now();
+  (async function wait(){
+    try{ await fetch(`${location.protocol}//${location.hostname}:${d.port}/ping`, {mode:'no-cors', cache:'no-store'}); location.href = url; return; }catch(e){}
+    if(Date.now() - t0 > 60000){ note.textContent = `Still restarting — open ${url} yourself in a moment.`; return; }
+    setTimeout(wait, 1500);
+  })();
+}
+async function saveHosts(){
+  const {ok, d} = await postSettings({allowed_hosts: document.getElementById('setHosts').value});
+  document.getElementById('setHostsNote').textContent = ok ? 'Saved.' : '⚠️ ' + (d.error || 'could not save');
+}
+
+// ---- Start/Stop shows the real state after a reload (an effect keeps running with the page closed) ----
+(async function syncEffectState(){
+  try{
+    const s = await (await fetch('/api/effect/status')).json();
+    if(s.running && !s.party){
+      if(s.effect === 'musicsync'){
+        musicOn = true; document.getElementById('musicBtn').classList.add('active'); pollMusic();
+      } else {
+        chasing = true;
+        const b = document.getElementById('chaseBtn'); b.textContent = 'Running…'; b.classList.add('active');
+        const sel = document.getElementById('effectSel'); if(s.effect && [...sel.options].some(o => o.value === s.effect)) sel.value = s.effect;
+      }
+    }
+  }catch(e){}
+})();
 
 // ---- music sync: lights react to whatever the PC is playing ----
 let musicOn = false, musicTimer = null;

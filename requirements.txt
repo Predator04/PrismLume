@@ -1,7 +1,10 @@
-flask>=3.0
-requests>=2.31
-pystray>=0.19
-Pillow>=10.0
+# exact versions, so every build (exe, Docker, from source) gets the same tested set
+flask==3.1.3
+requests==2.34.2
+pystray==0.19.5
+Pillow==13.0.0
 # music sync: capture the PC's audio output and detect beats
-numpy>=1.26
-soundcard>=0.4.3
+numpy==2.5.0
+soundcard==0.4.6
+# QR code for the phone link in Settings
+segno==1.6.6

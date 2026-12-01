@@ -1,0 +1,25 @@
+name: Tests
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt pytest
+      - run: python -m pytest -q
+      - name: Check the page scripts parse
+        run: |
+          for f in layout setup; do
+            python -c "import re,sys; s=open('$f.html',encoding='utf-8').read(); open('/tmp/$f.js','w').write('\n'.join(re.findall(r'<script>(.*?)</script>', s, re.S)))"
+            node --check /tmp/$f.js
+          done

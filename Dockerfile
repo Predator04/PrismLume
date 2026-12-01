@@ -26,4 +26,9 @@ EXPOSE 4001/udp 4002/udp 4003/udp
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8813/ping', timeout=3)" || exit 1
 
-CMD ["python", "app.py"]
+# Run as an ordinary user, not root. The container starts as root only long enough to make
+# /data writable for that user (so existing volumes created by older images keep working),
+# then drops privileges with setpriv.
+RUN useradd --system --uid 1000 --home /app --shell /usr/sbin/nologin prismlume \
+ && chown -R prismlume:prismlume /app
+CMD ["sh", "-c", "mkdir -p /data && chown -R 1000:1000 /data && exec setpriv --reuid=1000 --regid=1000 --init-groups python app.py"]

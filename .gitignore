@@ -8,6 +8,12 @@ party.json
 schedules.json
 scenes.json
 automation.json
+settings.json
+# backups / recovery copies / temp files made by the crash-safe saving
+*.json.bak
+*.json.corrupt-*
+*.json.*.tmp
+prismlume-*.ps1
 
 # python
 __pycache__/
@@ -29,3 +35,7 @@ background.*
 data/
 prismlume.log
 *.log
+.gstack/
+# local tool settings (preview launcher etc.)
+.claude/
+.pytest_cache/
