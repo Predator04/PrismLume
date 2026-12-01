@@ -404,7 +404,195 @@ class Drop(_Show):
         return out
 
 
+# ===================== premium Christmas shows =====================
+XMAS = [[255, 0, 0], [0, 220, 40], [255, 190, 0], [255, 255, 255], [0, 60, 255], [255, 0, 200], [255, 120, 0], [140, 0, 255]]
+GOLD = [255, 180, 30]
+WARM_WHITE = [255, 225, 170]
+NIGHT = [0, 0, 22]
+
+
+def _hash01(*k):
+    h = math.sin(sum(v * (12.9898 + 7.233 * i) for i, v in enumerate(k))) * 43758.5453
+    return h - math.floor(h)
+
+
+# 11. SLEIGH RIDE — a bright sleigh arcs across the yard trailing glittering magic dust
+class SleighRide(_Show):
+    PASS = 4.2
+    LENGTH = 3 * PASS + 1.0
+
+    def __init__(self, pts, colors, seed=None):
+        super().__init__(pts, colors, XMAS, seed)
+
+    def frame(self, t):
+        k = int(t // self.PASS)
+        p = (t % self.PASS) / self.PASS * 1.4 - 0.2       # head x, from off-screen to off-screen
+        d_ = 1 if k % 2 == 0 else -1                      # alternate direction each pass
+        hx = p if d_ == 1 else 1 - p
+        hy = 0.75 - 0.6 * math.sin(math.pi * max(0.0, min(1.0, p)))  # arc up and over
+        out = []
+        for i, (x, y) in enumerate(self.pts):
+            c = list(NIGHT)
+            d = math.hypot(x - hx, (y - hy) * 0.8)
+            c = add(c, scale(mix(GOLD, WARM_WHITE, 0.5), math.exp(-(d / 0.11) ** 2) * 1.3))
+            lag = (hx - x) * d_                            # how far behind the sleigh this bulb is
+            if 0 < lag < 0.55 and abs(y - hy) < 0.45:
+                fade = 1 - lag / 0.55
+                tw = _hash01(i, int(t * 14)) ** 2
+                c = add(c, scale(self.pal[(i + k) % len(self.pal)], fade * (0.35 + 0.9 * tw)))
+            out.append(c)
+        return out
+
+
+# 12. CANDY SWIRL — red, white and green stripes spiral around the middle of the yard
+class CandySwirl(_Show):
+    LENGTH = 16.0
+
+    def __init__(self, pts, colors, seed=None):
+        super().__init__(pts, colors, [[255, 0, 0], [255, 255, 255], [0, 210, 40], [255, 255, 255]], seed)
+        xs = [p[0] for p in self.true] or [0]
+        ys = [p[1] for p in self.true] or [0]
+        self.c = (sum(xs) / len(xs), sum(ys) / len(ys))
+
+    def frame(self, t):
+        cx, cy = self.c
+        m = len(self.pal)
+        out = []
+        for (x, y) in self.true:
+            a = math.atan2(y - cy, x - cx) / (2 * math.pi)
+            r = math.hypot(x - cx, y - cy)
+            ph = (a * 2 + r * 2.2 - t * 0.35) * m
+            i = int(math.floor(ph))
+            f = ph - i
+            edge = max(0.0, min(1.0, (f - 0.82) / 0.18))  # crisp stripes with a soft edge
+            out.append(mix(self.pal[i % m], self.pal[(i + 1) % m], edge))
+        return out
+
+
+# 13. SNOW GLOBE — shake it: a white blizzard, then the snow settles bottom-up into a warm scene
+class SnowGlobe(_Show):
+    CYCLE = 11.0
+    LENGTH = 2 * CYCLE
+
+    def __init__(self, pts, colors, seed=None):
+        super().__init__(pts, colors, [[255, 0, 0], [0, 200, 40], [255, 170, 40], [255, 225, 170], [0, 80, 255]], seed)
+
+    def frame(self, t):
+        tc = t % self.CYCLE
+        cyc = int(t // self.CYCLE)
+        out = []
+        for i, (x, y) in enumerate(self.pts):
+            scene = scale(self.pal[(i + cyc) % len(self.pal)], 0.9)
+            if tc < 2.2:                                   # the shake: blizzard of white and ice blue
+                fl = _hash01(i, int(t * 20))
+                c = scale(mix([120, 200, 255], WHITE, fl), 0.25 + 0.75 * (fl > 0.45))
+            else:
+                s = (tc - 2.2) / (self.CYCLE - 2.6)        # 0..1 as the snow settles
+                level = 1 - s * 1.15                       # rises from the bottom (y=1) up
+                settled = max(0.0, min(1.0, (y - level) / 0.15))
+                c = mix(scale([150, 200, 255], 0.12), scene, settled)
+                rate = 0.12 * (1 - s) + 0.015              # fewer flakes as it calms down
+                if _hash01(i * 3.1, int(t * 6)) < rate:
+                    c = add(c, scale(WHITE, 0.9))
+            out.append(c)
+        return out
+
+
+# 14. FAIRY LIGHTS — every bulb breathes on its own slow rhythm and drifts between Christmas colours
+class FairyLights(_Show):
+    LENGTH = 24.0
+
+    def __init__(self, pts, colors, seed=None):
+        super().__init__(pts, colors, XMAS, seed)
+        self.per = [self.rnd.uniform(2.2, 5.0) for _ in range(self.n)]
+        self.ph = [self.rnd.uniform(0, 6.3) for _ in range(self.n)]
+        self.col = [self.rnd.uniform(0, 1) for _ in range(self.n)]
+
+    def frame(self, t):
+        out = []
+        for i in range(self.n):
+            b = 0.5 + 0.5 * math.sin(2 * math.pi * t / self.per[i] + self.ph[i])
+            c = pal_at(self.pal, self.col[i] + t * 0.012)
+            out.append(scale(c, 0.12 + 0.88 * b ** 1.6))
+        return out
+
+
+# 15. STAR OF BETHLEHEM — the highest bulb becomes a blazing star; golden rays pulse down the yard
+class StarOfBethlehem(_Show):
+    LENGTH = 6 * 2.0 + 2.0
+
+    def __init__(self, pts, colors, seed=None):
+        super().__init__(pts, colors, [[255, 0, 0], [0, 200, 40], [140, 0, 255], [0, 60, 255]], seed)
+        self.star = min(range(self.n), key=lambda i: self.raw[i][1]) if self.n else 0
+
+    def frame(self, t):
+        sx, sy = self.true[self.star] if self.n else (0, 0)
+        out = []
+        for i, (x, y) in enumerate(self.true):
+            if i == self.star:
+                tw = 0.8 + 0.2 * math.sin(t * 9) * math.sin(t * 3.7)
+                out.append(scale(mix(GOLD, WHITE, 0.55), tw))
+                continue
+            d = math.hypot(x - sx, y - sy)
+            c = scale(self.pal[i % len(self.pal)], 0.18)
+            for k in range(3):                             # three rays in flight at once
+                r = ((t - k * 0.66) % 2.0) * 0.85
+                c = add(c, scale(GOLD, math.exp(-((d - r) / 0.07) ** 2) * max(0.0, 1 - r / 1.7)))
+            out.append(c)
+        return out
+
+
+# 16. JINGLE BELLS — the chorus rhythm rings out across the yard, band by band, bells shimmering
+class JingleBells(_Show):
+    # "Jin-gle bells, jin-gle bells, jin-gle all the way, oh what fun it is to ride in a one-horse o-pen sleigh, hey!"
+    RHYTHM = [1, 1, 2, 1, 1, 2, 1, 1, 1.5, 0.5, 4,
+              1, 1, 1.5, 0.5, 1, 1, 1, 0.5, 0.5, 1, 1, 1, 1, 2, 2]
+    BPM = 150
+
+    @classmethod
+    def length(cls, n):
+        return sum(cls.RHYTHM) * 60 / cls.BPM + 1.0
+
+    def __init__(self, pts, colors, seed=None):
+        super().__init__(pts, colors, XMAS, seed)
+        self.onsets, acc = [], 0.0
+        for d in self.RHYTHM:
+            self.onsets.append(acc)
+            acc += d
+        self.total = acc
+
+    def frame(self, t):
+        beats = t * self.BPM / 60
+        if beats >= self.total:
+            return [scale(WARM_WHITE, 0.15)] * self.n
+        k = max(i for i, o in enumerate(self.onsets) if o <= beats)
+        since = beats - self.onsets[k]
+        hold = self.RHYTHM[k]
+        bands = 4
+        out = []
+        for i, (x, y) in enumerate(self.pts):
+            band = min(bands - 1, int(x * bands))
+            c = scale(WARM_WHITE, 0.06)
+            if hold >= 4 or k == len(self.RHYTHM) - 1:   # long notes and the final "hey!": everything rings
+                ring = math.exp(-since * 0.9)
+                c = add(c, scale(self.pal[(i + k) % len(self.pal)], 0.3 + 0.7 * ring))
+                c = add(c, scale(WHITE, ring * 0.5 * _hash01(i, int(t * 16))))
+            elif band == k % bands:                          # each note rings one band of the yard
+                ring = math.exp(-since * 2.2)
+                shimmer = 0.75 + 0.25 * math.sin(t * 60 + i)
+                c = add(c, scale(self.pal[k % len(self.pal)], ring * shimmer))
+                c = add(c, scale(GOLD, ring * 0.35))
+            out.append(c)
+        return out
+
+
 SHOWS = {
+    "sleighride": SleighRide,
+    "candyswirl": CandySwirl,
+    "snowglobe": SnowGlobe,
+    "fairylights": FairyLights,
+    "starofbethlehem": StarOfBethlehem,
+    "jinglebells": JingleBells,
     "ripple": Ripple,
     "searchlight": Searchlight,
     "lavalamp": LavaLamp,

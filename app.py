@@ -22,7 +22,7 @@ from flask import Flask, jsonify, request, session, render_template_string
 app = Flask(__name__)
 
 API_BASE = "https://developer-api.govee.com"
-VERSION = "2.21.0"
+VERSION = "2.22.0"
 BUILD_DATE = "2026-11-30"
 
 # config/data dir vs bundled resource dir (PyInstaller onefile + Docker friendly)
@@ -1406,7 +1406,8 @@ DEFAULT_PARTY_THEMES = {
     # classic Christmas effects + the Neon Nights shows, in big multicolour Christmas palettes
     "christmas": {
         "effects": ["candycane", "chase", "sparkle", "twinkle", "fireflies", "wave", "gradient", "breathe",
-                    "synthwave", "drop", "glitch", "searchlight", "ripple", "dna", "bounce", "stacker"],
+                    "synthwave", "drop", "glitch", "searchlight", "ripple", "dna", "bounce", "stacker",
+                    "sleighride", "candyswirl", "snowglobe", "fairylights", "starofbethlehem", "jinglebells"],
         "palettes": [
             # old-school multicolour C9 string lights
             [[255, 0, 0], [0, 220, 40], [0, 60, 255], [255, 120, 0], [255, 0, 200], [255, 255, 255],
@@ -1522,25 +1523,70 @@ def api_party_now():
                    length=PARTY_NOW["length"], remaining=round(left, 1))
 
 
+_party_next = []                      # shows queued with "play now" from the playlist
+_party_skip = threading.Event()       # cut the current show short to play the queued one
+
+
+@app.route("/api/party/play", methods=["POST"])
+def api_party_play():
+    """Playlist ▶: play this show next (right away) in the running party."""
+    body = request.get_json(force=True) or {}
+    effect = body.get("effect")
+    if effect not in EFFECTS:
+        return jsonify(error=f"unknown effect: {effect}"), 400
+    if not PARTY_NOW.get("effect"):
+        return jsonify(error="no party is running"), 409
+    _party_next[:] = [effect]
+    _party_skip.set()
+    return jsonify(queued=effect)
+
+
+@app.route("/api/preview_frames", methods=["POST"])
+def api_preview_frames():
+    """Render a shows.py show for the Party Builder preview, so it looks exactly like the real thing."""
+    body = request.get_json(force=True) or {}
+    effect = body.get("effect")
+    pts = body.get("pts") or []
+    if effect not in shows.SHOWS:
+        return jsonify(error="not a frame-based show"), 400
+    try:
+        pts = [(float(p[0]), float(p[1])) for p in pts][:200]
+    except (TypeError, ValueError, IndexError):
+        return jsonify(error="pts must be [[x, y], ...]"), 400
+    if not pts:
+        return jsonify(error="pts is required"), 400
+    seconds = max(1.0, min(float(body.get("seconds", 0) or shows.SHOWS[effect].length(len(pts))), 60.0))
+    fps = 15
+    s = shows.SHOWS[effect](pts, _clean_colors(body.get("colors")) if body.get("colors") else None)
+    frames = [[shows.clamp(c) for c in s.frame(k / fps)] for k in range(int(seconds * fps))]
+    return jsonify(fps=fps, frames=frames)
+
+
 def _party_loop(theme):
     cfg = PARTY_THEMES.get(theme) or PARTY_THEMES.get("random") or {"effects": [], "palettes": []}
-    effects = cfg.get("effects") or ["chase", "wave", "twinkle", "disco", "rainbow", "strobe", "fireflies"]
-    palettes = cfg.get("palettes") or []
     transition = cfg.get("transition", DEFAULT_TRANSITION)
     step_lo = 250 if theme == "christmas" else 150
     step_hi = 650 if theme == "christmas" else 550
     first, last = True, None
+    _party_next.clear()
+    _party_skip.clear()
     while not _party_stop.is_set():
+        # re-read the theme each show, so playlist edits apply to the running party
+        cfg = PARTY_THEMES.get(theme) or cfg
+        effects = cfg.get("effects") or ["chase", "wave", "twinkle", "disco", "rainbow", "strobe", "fireflies"]
+        palettes = cfg.get("palettes") or []
         ips = _ordered_ips_for_theme(cfg)
         if not ips:
             _party_stop.wait(5)
             continue
-        if not first and not _play_transition(ips, transition):
+        queued = _party_next.pop(0) if _party_next else None
+        if not first and not queued and not _play_transition(ips, transition):
             break
         first = False
+        _party_skip.clear()
         # never the same show twice in a row (when there's a choice)
         choices = [e for e in effects if e != last] or effects
-        effect = random.choice(choices)
+        effect = queued or random.choice(choices)
         last = effect
         if palettes:
             colors = list(random.choice(palettes))
@@ -1554,7 +1600,9 @@ def _party_loop(theme):
         PARTY_NOW.update(theme=theme, effect=effect, length=length, started=time.time())
         _log(f"party: {effect} for {length:.0f}s")
         start_effect(ips, effect, colors, step)
-        _party_stop.wait(length)
+        end = time.time() + length
+        while not _party_stop.is_set() and not _party_skip.is_set() and time.time() < end:
+            _party_stop.wait(min(0.25, max(0.0, end - time.time())))
     PARTY_NOW.update(theme=None, effect=None, length=0, started=0)
 
 

@@ -606,6 +606,17 @@
     transition: background .15s, border-color .15s;
   }
   .row:hover{ background:rgba(255,255,255,0.065); border-color: var(--stroke-hi); }
+  .row.playing{ border-color:#6b8cff; background:rgba(107,140,255,0.16); }
+  .row .badge{ font-size:10px; font-weight:700; letter-spacing:.06em; padding:2px 7px; border-radius:999px; background:#6b8cff; color:#fff; }
+  /* now-playing bar over the canvas while a party runs; opens the playlist */
+  #nowPlaying{
+    display:none; position:fixed; left:50%; bottom:16px; transform:translateX(-50%); z-index:40;
+    padding:9px 16px; border-radius:999px; border:1px solid var(--stroke-hi, rgba(255,255,255,0.2));
+    background:rgba(12,16,32,0.88); backdrop-filter:blur(16px); -webkit-backdrop-filter:blur(16px);
+    color:var(--ink); font-size:12.5px; cursor:pointer; box-shadow:0 10px 30px rgba(0,0,0,0.45);
+    max-width:calc(100vw - 24px); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-height:0;
+  }
+  #nowPlaying:hover{ background:rgba(40,52,100,0.92); }
   .row .name{ font-weight:500; }
   .row .off{ opacity:0.4; text-decoration:line-through; }
   .empty{
@@ -735,6 +746,14 @@
     <option value="rainbowsnake">🌈 Rainbow Snake</option>
     <option value="thunderstorm">⛈ Thunderstorm</option>
     <option value="plasma">🌊 Plasma</option>
+    <optgroup label="🎄 Christmas premium">
+      <option value="sleighride">🛷 Sleigh Ride</option>
+      <option value="candyswirl">🍭 Candy Swirl</option>
+      <option value="snowglobe">🔮 Snow Globe</option>
+      <option value="fairylights">🧚 Fairy Lights</option>
+      <option value="starofbethlehem">⭐ Star of Bethlehem</option>
+      <option value="jinglebells">🔔 Jingle Bells</option>
+    </optgroup>
     <optgroup label="✨ New — follow your layout">
       <option value="ripple">💧 Ripple</option>
       <option value="searchlight">🔦 Searchlight</option>
@@ -866,6 +885,23 @@
     <div id="schedList" class="list"></div>
   </div>
 </div>
+
+<!-- playlist of the running party theme: see every show, play one now, remove or add -->
+<div id="playlistModal" class="modal">
+  <div class="sheet">
+    <button class="close-x" onclick="closePlaylist()" data-tip="Close">✕</button>
+    <h3><span>🎵</span> <span id="plTitle">Playlist</span></h3>
+    <div class="modal-sub">Every show in this theme. ▶ plays one right now, ✕ takes it out, and the menu at the bottom adds more. Changes apply to the party straight away.</div>
+    <div id="plList" class="list"></div>
+    <div class="field" style="margin-top:10px;">
+      <select id="plAdd" aria-label="Add a show"></select>
+      <button onclick="playlistAdd()" data-tip="Add this show to the theme">Add</button>
+    </div>
+  </div>
+</div>
+<button id="nowPlaying" onclick="openPlaylist()" aria-label="Open the playlist" data-tip="See and edit every show in this party">
+  <span id="npText"></span> <b>· Playlist</b>
+</button>
 
 <div id="sceneModal" class="modal">
   <div class="sheet">
@@ -2188,83 +2224,32 @@ function pickSimEffect(){
   // play each show's whole part, same as the real party loop (falls back to 20s if unknown)
   sim.effectDur = (EFFECT_LENGTHS[sim.effect] || 20) * 1000;
 }
-// ---- preview of the position-aware shows (mirrors shows.py closely enough to judge them) ----
-const NEW_SHOW_PAL = {
-  ripple: [[255,0,140],[140,0,255],[0,220,255],[0,255,120]], searchlight: [[0,150,255],[200,240,255],[255,80,0],[255,0,0]],
-  lavalamp: [[255,30,0],[255,110,0],[220,0,90],[120,0,180]], dna: [[0,200,255],[255,0,160]],
-  bounce: [[255,90,60],[255,200,0],[0,220,170],[0,140,255]], synthwave: [[255,0,128],[150,0,255],[0,200,255],[255,90,0]],
-  galaxy: [[10,0,70],[70,0,150],[150,0,130],[0,70,140]], stacker: [[255,120,200],[120,200,255],[200,140,255],[255,230,0],[0,255,255],[255,0,180]],
-  glitch: [[0,220,255],[180,0,255],[255,0,120]], drop: [[255,0,140],[140,0,255],[0,220,255],[0,255,120]],
-};
-const W3 = [255,255,255];
-const mix3 = (a,b,t) => { t = Math.max(0, Math.min(1, t)); return a.map((v,i) => v + (b[i]-v)*t); };
-const sc3 = (c,k) => c.map(v => v*k);
-const add3 = (a,b) => a.map((v,i) => v + b[i]);
-const palAt = (p, x) => { const m = p.length, q = ((x%1)+1)%1*m, i = Math.floor(q); return mix3(p[i%m], p[(i+1)%m], q-i); };
-const hash01 = k => { const s = Math.sin(k*127.1)*43758.5453; return s - Math.floor(s); };
-function showFrame(name, t, bulbs, userCols){
-  const n = bulbs.length;
-  const pal = userCols.length >= 2 ? userCols : NEW_SHOW_PAL[name];
-  const xs = bulbs.map(b => b.x), ys = bulbs.map(b => b.y);
-  const x0 = Math.min(...xs), y0 = Math.min(...ys), w = Math.max(...xs)-x0 || 1, h = Math.max(...ys)-y0 || 1, span = Math.max(w,h);
-  const P = bulbs.map(b => [(b.x-x0)/w, (b.y-y0)/h]), T = bulbs.map(b => [(b.x-x0)/span, (b.y-y0)/span]);
-  const U = bulbs.map((_,i) => i/Math.max(n-1,1));
-  const out = [];
-  for(let i=0;i<n;i++){
-    const [x,y] = P[i], u = U[i];
-    let c = [0,0,0];
-    if(name === 'ripple'){
-      const k0 = Math.floor(t/1.1);
-      c = sc3(pal[(k0)%pal.length], 0.05);
-      for(let k=k0-2;k<=k0;k++){ if(k<0) continue; const o = T[Math.floor(hash01(k)*n)], r = (t-k*1.1)*0.6, d = Math.hypot(T[i][0]-o[0], T[i][1]-o[1]);
-        c = add3(c, sc3(pal[k%pal.length], Math.exp(-(((d-r)/0.09)**2)) * Math.max(0, 1-r/1.7))); }
-    } else if(name === 'searchlight'){
-      const ph = t*0.32, tr = (ph%1)*2, p = -0.15 + 1.3*(tr <= 1 ? tr : 2-tr), k = Math.floor(ph*2);
-      c = add3(sc3(pal[(k+1)%pal.length], 0.06), sc3(pal[k%pal.length], Math.exp(-(((x-p)/0.11)**2))));
-    } else if(name === 'lavalamp'){
-      const v = (Math.sin(x*5+t*0.9)+Math.sin(y*6-t*0.7)+Math.sin((x+y)*4+t*0.5)+Math.sin(Math.hypot(x-.5,y-.5)*9-t))/4;
-      c = sc3(palAt(pal, v*0.9 + t*0.03), 0.6 + 0.4*(v+1)/2);
-    } else if(name === 'dna'){
-      const a = (0.5+0.5*Math.cos(2*Math.PI*(2.5*u - t*0.55)))**3, b = (0.5+0.5*Math.cos(2*Math.PI*(2.5*u + t*0.55)))**3;
-      c = add3(add3(sc3(pal[0], a), sc3(pal[1], b)), sc3(W3, (a*b)**2*0.8));
-    } else if(name === 'bounce'){
-      const per = 2.4, k = Math.floor(t/per), tb = t%per, yb = Math.abs(Math.cos(Math.PI*tb/per*3)) ** 0.5 * Math.exp(-tb*0.9);
-      const pos = 1 - yb;
-      c = sc3(pal[k%pal.length], Math.exp(-(((u-pos)*(n-1)/Math.max(1.2,n/10))**2)));
-    } else if(name === 'synthwave'){
-      const beats = t*118/60, pump = 0.3 + 0.7*Math.exp(-(beats%1)*4), lx = (beats/4%1)*1.5 - 0.25;
-      c = add3(sc3(palAt(pal, u*0.8 + t*0.07), pump), sc3(W3, Math.exp(-(((x-lx)/0.05)**2))*0.9));
-    } else if(name === 'galaxy'){
-      c = sc3(palAt(pal, x*0.7 + y*0.5 + t*0.05 + 0.15*Math.sin(t*0.3+x*4)), 0.5);
-      const st = hash01(i*13.7 + Math.floor(t*1.5)); if(st > 0.86) c = add3(c, sc3(W3, Math.exp(-((t*1.5)%1)*3)));
-    } else if(name === 'stacker'){
-      const cyc = n + 2, k = Math.floor(t*1.6) % cyc, f = (t*1.6)%1;
-      if(k >= n){ c = (Math.floor(t*7)%2) ? W3 : [0,0,0]; }
-      else { if(i >= n-k) c = pal[(n-1-i)%pal.length]; if(i === Math.floor(f*(n-k))) c = pal[k%pal.length]; }
-    } else if(name === 'glitch'){
-      c = sc3(palAt(pal, u*0.6 + t*0.05), 0.75);
-      const ev = Math.floor(t/0.9), s = Math.floor(hash01(ev)*n);
-      if((t%0.9) < 0.35 && i >= s && i < s+3) c = [[255,0,0],[0,255,0],[0,0,255],W3][(Math.floor(t*25)+i)%4];
-    } else if(name === 'drop'){
-      const tc = t%14, cyc = Math.floor(t/14);
-      if(tc < 5.4){ const p = tc/6, head = (2*tc + 22*tc**3/108) % n, d = Math.min(Math.abs(i-head), n-Math.abs(i-head)), col = mix3(pal[cyc%pal.length], W3, p);
-        c = add3(sc3(col, 0.05+0.25*p), sc3(col, Math.max(0, 1-d*0.5))); }
-      else if(tc < 6) c = (Math.floor(tc*25)%2) ? [0,0,0] : W3;
-      else if(tc < 6.5) c = [0,0,0];
-      else { const d = tc-6.5, beats = d*128/60, b = Math.floor(beats); c = add3(sc3(pal[(b + i%2 + cyc)%pal.length], 0.25 + 0.75*Math.exp(-(beats%1)*3.5)), sc3(W3, Math.exp(-d/0.25))); }
-    }
-    out.push(`rgb(${c.map(v => Math.max(0, Math.min(255, Math.round(v)))).join(',')})`);
-  }
-  return out;
+// ---- preview of the frame-based shows: rendered by the server from shows.py, so it's exact ----
+const SERVER_SHOWS = new Set(['sleighride','candyswirl','snowglobe','fairylights','starofbethlehem','jinglebells',
+  'ripple','searchlight','lavalamp','dna','bounce','synthwave','galaxy','stacker','glitch','drop']);
+const simFrames = {key: null, frames: null, fps: 15};
+async function loadSimFrames(key, effect, bulbs, cols){
+  simFrames.key = key; simFrames.frames = null;
+  try{
+    const r = await fetch('/api/preview_frames', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({effect, pts: bulbs.map(b => [b.x, b.y]), colors: cols.length >= 2 ? cols : null})});
+    const d = await r.json();
+    if(simFrames.key === key && d.frames){ simFrames.frames = d.frames; simFrames.fps = d.fps; }
+  }catch(e){}
 }
 function renderSim(t){
   const bulbs = simLink.length ? [...simLink] : [...simBulbs].sort((a,b) => a.x - b.x);
   const n = bulbs.length;
   const col = sim.colors.length ? sim.colors : ['rgb(255,255,255)'];
-  if(NEW_SHOW_PAL[sim.effect] && n){
-    const userCols = col.map(s => (s.match(/\d+/g) || []).slice(0,3).map(Number)).filter(a => a.length === 3);
-    const frame = showFrame(sim.effect, t, bulbs, userCols.length >= 2 ? userCols : []);
-    frame.forEach((c, i) => { bulbs[i].el.style.background = c; bulbs[i].el.style.boxShadow = `0 0 14px ${c}`; });
+  if(SERVER_SHOWS.has(sim.effect) && n){
+    const cols = col.map(s => (s.match(/\d+/g) || []).slice(0,3).map(Number)).filter(a => a.length === 3);
+    const key = sim.effect + '|' + JSON.stringify(cols) + '|' + bulbs.map(b => b.x.toFixed(3) + ',' + b.y.toFixed(3)).join(';');
+    if(simFrames.key !== key) loadSimFrames(key, sim.effect, bulbs, cols);
+    const fr = simFrames.frames;
+    if(fr && fr.length){
+      const f = fr[Math.floor(t * simFrames.fps) % fr.length];
+      f.forEach((c, i) => { if(!bulbs[i]) return; const s = `rgb(${c[0]},${c[1]},${c[2]})`; bulbs[i].el.style.background = s; bulbs[i].el.style.boxShadow = `0 0 14px ${s}`; });
+    }
     return;
   }
   for(let i=0;i<n;i++){
@@ -2632,6 +2617,90 @@ async function applyUpdate(){
   })();
 }
 checkUpdates();
+
+// ---- party playlist: now playing + every show in the running theme, editable ----
+function fxLabel(e){
+  const o = [...document.querySelectorAll('#effectSel option')].find(o => o.value === e);
+  return o ? o.textContent : e;
+}
+let partyNow = {theme: null};
+async function pollPartyNow(){
+  if(!document.hidden){
+    try{ const r = await fetch('/api/party/now'); if(r.ok) partyNow = await r.json(); }catch(e){}
+    const bar = document.getElementById('nowPlaying');
+    if(partyNow.theme && partyNow.effect){
+      document.getElementById('npText').textContent = `▶ ${fxLabel(partyNow.effect)} · ${Math.ceil(partyNow.remaining || 0)}s left`;
+      bar.style.display = 'block';
+    } else {
+      bar.style.display = 'none';
+    }
+    if(document.getElementById('playlistModal').style.display === 'flex') renderPlaylist();
+  }
+  setTimeout(pollPartyNow, 2000);
+}
+pollPartyNow();
+async function openPlaylist(){
+  try{ THEMES = await (await fetch('/api/party/themes')).json(); }catch(e){}
+  document.getElementById('playlistModal').style.display = 'flex';
+  renderPlaylist();
+}
+function closePlaylist(){ document.getElementById('playlistModal').style.display = 'none'; }
+function renderPlaylist(){
+  const theme = partyNow.theme;
+  const cfg = THEMES[theme] || {effects: []};
+  document.getElementById('plTitle').textContent = theme ? `${theme} — ${cfg.effects.length} shows` : 'No party running';
+  const list = document.getElementById('plList');
+  list.innerHTML = '';
+  cfg.effects.forEach(e => {
+    const row = document.createElement('div');
+    row.className = 'row' + (e === partyNow.effect ? ' playing' : '');
+    const name = document.createElement('span'); name.className = 'name'; name.textContent = fxLabel(e);
+    row.appendChild(name);
+    if(e === partyNow.effect){ const b = document.createElement('span'); b.className = 'badge'; b.textContent = 'NOW'; row.appendChild(b); }
+    const sp = document.createElement('span'); sp.style.flex = '1'; row.appendChild(sp);
+    const play = document.createElement('button'); play.className = 'small'; play.textContent = '▶';
+    play.setAttribute('aria-label', 'Play ' + fxLabel(e) + ' now'); play.dataset.tip = 'Play this show now';
+    play.onclick = () => playlistPlay(e);
+    const del = document.createElement('button'); del.className = 'small ghost'; del.textContent = '✕';
+    del.setAttribute('aria-label', 'Remove ' + fxLabel(e)); del.dataset.tip = 'Take this show out of the theme';
+    del.onclick = () => playlistRemove(e);
+    row.appendChild(play); row.appendChild(del);
+    list.appendChild(row);
+  });
+  // "add" menu: every show not already in the theme, with the same groups as the effect menu
+  const add = document.getElementById('plAdd');
+  const have = new Set(cfg.effects);
+  add.innerHTML = '<option value="">+ Add a show…</option>';
+  document.querySelectorAll('#effectSel > option, #effectSel optgroup').forEach(node => {
+    if(node.tagName === 'OPTGROUP'){
+      const g = document.createElement('optgroup'); g.label = node.label;
+      node.querySelectorAll('option').forEach(o => { if(!have.has(o.value)) g.appendChild(o.cloneNode(true)); });
+      if(g.children.length) add.appendChild(g);
+    } else if(!have.has(node.value)) add.appendChild(node.cloneNode(true));
+  });
+}
+async function saveThemeEffects(theme, effects){
+  const cfg = THEMES[theme];
+  cfg.effects = effects;
+  await fetch('/api/party/themes', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({name: theme, effects, palettes: cfg.palettes || [], order: cfg.order || [], transition: cfg.transition || 'curtain'})});
+  renderPlaylist();
+}
+async function playlistRemove(e){
+  const theme = partyNow.theme; if(!theme) return;
+  const effects = (THEMES[theme].effects || []).filter(x => x !== e);
+  if(!effects.length){ alert('A theme needs at least one show.'); return; }
+  await saveThemeEffects(theme, effects);
+}
+async function playlistAdd(){
+  const theme = partyNow.theme, sel = document.getElementById('plAdd');
+  if(!theme || !sel.value) return;
+  await saveThemeEffects(theme, [...(THEMES[theme].effects || []), sel.value]);
+}
+async function playlistPlay(e){
+  try{ await api('/api/party/play', {effect: e}); }catch(err){}
+  setTimeout(async () => { try{ partyNow = await (await fetch('/api/party/now')).json(); }catch(_){} renderPlaylist(); }, 600);
+}
 </script>
 </body>
 </html>
