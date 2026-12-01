@@ -26,7 +26,8 @@ jobs:
       - run: pip install -r requirements.txt pyinstaller
       - name: Build exe
         run: |
-          pyinstaller --onefile --icon icon.ico --add-data "icon.png;." --add-data "layout.html;." --add-data "setup.html;." --add-data "assets;assets" --name PrismLume app.py
+          # --noconsole: runs as a tray app with no console window (matches PrismLume.spec)
+          pyinstaller --onefile --noconsole --icon icon.ico --add-data "icon.png;assets" --add-data "layout.html;assets" --add-data "setup.html;assets" --add-data "assets;assets" --name PrismLume app.py
       - name: Upload to release
         uses: softprops/action-gh-release@v2
         with:

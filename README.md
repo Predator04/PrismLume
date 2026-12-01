@@ -39,7 +39,7 @@ PrismLume talks to your bulbs **directly over your local network (UDP)**, so eff
 ### Option A — Windows (.exe)
 
 1. Download `PrismLume.exe` from the latest [GitHub release](https://github.com/Predator04/PrismLume/releases/latest).
-2. Double-click it. A console window opens and prints `Running on http://0.0.0.0:8813`.
+2. Double-click it. PrismLume starts in the system tray (no console window) and opens your browser. Later versions update themselves: click **Update now** in the banner.
 3. Open **http://localhost:8813/setup** in a browser.
 
 ### Option B — Docker (Synology NAS / any Linux)
