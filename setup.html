@@ -285,6 +285,8 @@
 
 <script>
 let found = {};
+// bulb names/IPs come from unauthenticated UDP scan replies — never insert them as raw HTML
+function esc(v){ return String(v == null ? '' : v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
 async function scan(){
   document.getElementById('found').innerHTML = '<div class="scan-progress"><div class="scan-bar"><div class="scan-fill"></div></div><div class="scan-label">Scanning your network for bulbs…</div></div>';
   const btn = document.getElementById('scanBtn');
@@ -294,14 +296,18 @@ async function scan(){
     found = d.found || {};
     const el = document.getElementById('found');
     if(Object.keys(found).length === 0){
-      el.innerHTML = '<div class="warn">No bulbs found. Make sure LAN Control is on for each bulb and this machine is on the same Wi-Fi, then retry.</div>';
+      el.innerHTML = d.error
+        ? '<div class="warn">' + esc(d.error) + '</div>'
+        : '<div class="warn">No bulbs found. Make sure LAN Control is on for each bulb and this machine is on the same Wi-Fi, then retry. On Windows, also allow PrismLume through the firewall (UDP port 4002).</div>';
       document.getElementById('saveBtn').disabled = true;
     } else {
       el.innerHTML = Object.values(found).map(b =>
-        `<div class="bulb"><span class="dot"></span><span>${b.name || b.sku}</span><span class="ip">${b.ip}</span></div>`
+        `<div class="bulb"><span class="dot"></span><span>${esc(b.name || b.sku)}</span><span class="ip">${esc(b.ip)}</span></div>`
       ).join('');
       document.getElementById('saveBtn').disabled = false;
     }
+  }catch(e){
+    document.getElementById('found').innerHTML = '<div class="warn">Scan failed — is PrismLume still running? Check that UDP port 4002 is allowed through your firewall, then retry.</div>';
   }finally{
     btn.disabled = false; btn.textContent = '🔍 Scan again';
   }

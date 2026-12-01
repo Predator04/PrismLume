@@ -224,7 +224,7 @@
   .sw:hover{ transform:scale(1.15); border-color:#fff; }
   .sw.del{ border-style:dashed; opacity:.6; }
   .wheelbox{ display:flex; align-items:center; gap:6px; }
-  #colorWheel{ width:76px; height:76px; border-radius:50%; cursor:crosshair; border:2px solid rgba(255,255,255,0.3); box-shadow:0 0 12px rgba(0,0,0,0.45); }
+  #colorWheel{ width:76px; height:76px; border-radius:50%; cursor:crosshair; touch-action:none; border:2px solid rgba(255,255,255,0.3); box-shadow:0 0 12px rgba(0,0,0,0.45); }
   #wheelSwatch{ width:30px; height:30px; border-radius:8px; border:2px solid rgba(255,255,255,0.6); cursor:grab; background:#fff; box-shadow:0 2px 8px rgba(0,0,0,0.4); }
   #wheelSwatch:active{ cursor:grabbing; }
 
@@ -232,7 +232,7 @@
   #yard{
     flex:1;
     position:relative;
-    margin:8px;
+    margin:8px 8px 8px 278px;
     border-radius:20px;
     background:
       radial-gradient(1200px 800px at 30% 20%, rgba(107,140,255,0.08) 0%, transparent 55%),
@@ -257,6 +257,39 @@
     -webkit-mask-image: radial-gradient(ellipse 80% 70% at 50% 50%, #000 40%, transparent 85%);
     pointer-events:none;
   }
+
+  /* left sidebar — all lights */
+  #sidebar{
+    position:fixed; top:var(--hdr-h, 100px); left:0; bottom:0; width:270px;
+    background:var(--glass);
+    border-right:1px solid var(--stroke);
+    backdrop-filter:blur(22px) saturate(140%);
+    -webkit-backdrop-filter:blur(22px) saturate(140%);
+    z-index:4; display:flex; flex-direction:column;
+  }
+  #sidebar .s-head{ padding:13px 14px 6px; font-size:10.5px; letter-spacing:.1em; text-transform:uppercase; color:var(--ink-dim); }
+  #sidebar .s-list{ overflow-y:auto; padding:0 8px 8px; }
+  .s-item{
+    display:flex; align-items:center; gap:8px;
+    padding:8px 10px; margin:3px 0;
+    border-radius:10px; border:1px solid var(--stroke);
+    background:rgba(255,255,255,0.04);
+    cursor:grab; user-select:none;
+  }
+  .s-item .num{ width:18px; height:18px; border-radius:50%; background:rgba(107,140,255,0.9); color:#fff; font-size:10px; font-weight:700; display:flex; align-items:center; justify-content:center; flex-shrink:0; }
+  .s-item .dot{ width:10px; height:10px; border-radius:50%; flex-shrink:0; background:#2ad3b9; box-shadow:0 0 6px rgba(42,211,185,0.6); }
+  .s-item .dot.off{ background:#5c6573; box-shadow:none; }
+  .s-item .nm{ flex:1; font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .s-item.dragging{ opacity:.4; }
+  .s-item.hover{ outline:2px solid #6b8cff; outline-offset:1px; }
+  .s-item.notshow{ opacity:.55; cursor:default; }
+  .s-item.notshow .num{ background:rgba(255,255,255,0.12); color:var(--ink-dim); }
+  #trash{
+    margin:8px 8px 14px; padding:12px; border-radius:12px;
+    border:1px dashed rgba(255,90,90,0.5); text-align:center;
+    color:rgba(255,120,120,0.8); font-size:12px;
+  }
+  #trash.over{ background:rgba(255,90,90,0.16); border-color:#ff5a5a; color:#ff8a8a; }
 
   /* bulbs */
   .bulb{
@@ -609,6 +642,8 @@
     header > *{ flex-shrink:0; }
     header{ overflow-x:auto; }
     #yard{ margin:10px; }
+    /* the fixed 270px sidebar would cover most of a phone canvas (and HTML5 drag doesn't work on touch) */
+    #sidebar{ display:none; }
     button, select{ min-height:40px; }
     button.small{ min-height:34px; }
   }
@@ -721,6 +756,14 @@
   <button class="off" onclick="openAdd()" data-tip="Add a bulb by its IP address">➕ Add</button>
   <button class="off" onclick="openHelp()" data-tip="How to use PrismLume">❓ Help</button>
 </header>
+
+<div id="sidebar">
+  <div class="s-head">In show — drag to reorder</div>
+  <div class="s-list" id="showList"></div>
+  <div class="s-head">Not in show</div>
+  <div class="s-list" id="notShowList"></div>
+  <div id="trash" data-tip="Drag a light here to remove it from the show">🗑 Drop here to remove from show</div>
+</div>
 
 <div id="yard">
   <svg id="links" viewBox="0 0 100 100" preserveAspectRatio="none" style="position:absolute; inset:0; width:100%; height:100%; pointer-events:none; overflow:visible;">
@@ -933,7 +976,9 @@ const panel = document.getElementById('panel');
 function css(rgb){ return `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`; }
 function hexToRgb(h){ return [parseInt(h.slice(1,3),16),parseInt(h.slice(3,5),16),parseInt(h.slice(5,7),16)]; }
 function esc(v){ return String(v == null ? '' : v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
-function jsEsc(v){ return String(v == null ? '' : v).replace(/\\/g,'\\\\').replace(/'/g,"\\'"); }
+// for '...' JS strings inside double-quoted onclick="..." attributes: JS-escape, then HTML-escape
+// (the browser HTML-decodes the attribute before parsing the JS, so both layers are needed)
+function jsEsc(v){ return esc(String(v == null ? '' : v).replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/\r?\n/g,'\\n')); }
 function to12(hhmm){
   if(!hhmm) return '';
   const p = hhmm.split(':');
@@ -959,6 +1004,63 @@ async function load(){
   renderBulbs();
   renderPalette();
   pollCurrent();
+  loadShow();  // keep the sidebar in step with every add / delete / rename / reorder
+}
+
+// ---- left sidebar: all lights, drag to reorder + drag-to-delete ----
+let showItems = [], notShowItems = [];
+async function loadShow(){
+  try{
+    const r = await fetch('/api/show'); const d = await r.json();
+    showItems = d.show || []; notShowItems = d.not_show || [];
+    renderSidebar();
+  }catch(e){}
+}
+function renderSidebar(){
+  const sl = document.getElementById('showList');
+  sl.innerHTML = showItems.map((it,i)=>`
+    <div class="s-item" draggable="true" data-id="${esc(it.id)}">
+      <span class="num">${i+1}</span>
+      <span class="dot" id="sdot-${esc(it.id)}"></span>
+      <span class="nm">${esc(it.name)}</span>
+    </div>`).join('');
+  const nl = document.getElementById('notShowList');
+  nl.innerHTML = notShowItems.map(it=>`
+    <div class="s-item notshow" data-id="${esc(it.id)}">
+      <span class="num">·</span>
+      <span class="nm">${esc(it.name)}</span>
+    </div>`).join('');
+  const trash = document.getElementById('trash');
+  trash.ondragover = e=>{ e.preventDefault(); trash.classList.add('over'); };
+  trash.ondragleave = ()=>{ trash.classList.remove('over'); };
+  trash.ondrop = e=>{
+    e.preventDefault(); trash.classList.remove('over');
+    const id = e.dataTransfer.getData('text/plain');
+    const it = showItems.find(x => x.id === id);   // ignore other drags (e.g. the colour swatch)
+    if(it && confirm('Remove ' + it.name + ' from PrismLume?')) removeFromShow(id);
+  };
+  sl.querySelectorAll('.s-item').forEach(el=>{
+    el.addEventListener('dragstart', e=>{ e.dataTransfer.setData('text/plain', el.dataset.id); el.classList.add('dragging'); });
+    el.addEventListener('dragend', ()=>{ el.classList.remove('dragging'); });
+    el.addEventListener('dragover', e=>{ e.preventDefault(); el.classList.add('hover'); });
+    el.addEventListener('dragleave', ()=>{ el.classList.remove('hover'); });
+    el.addEventListener('drop', e=>{ e.preventDefault(); el.classList.remove('hover'); reorder(e.dataTransfer.getData('text/plain'), el.dataset.id); });
+  });
+}
+function reorder(dragId, targetId){
+  if(dragId === targetId) return;
+  const from = showItems.findIndex(x=>x.id===dragId);
+  const to = showItems.findIndex(x=>x.id===targetId);
+  if(from<0 || to<0) return;
+  const [moved] = showItems.splice(from,1);
+  showItems.splice(to,0,moved);
+  renderSidebar();
+  fetch('/api/show/reorder',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({order:showItems.map(x=>x.id)})})
+    .then(r=>r.json()).then(()=>load());
+}
+async function removeFromShow(id){
+  await fetch('/api/lan/remove',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({device_id:id})});
+  load();
 }
 function renderBulbs(){
   const layer = document.getElementById('bulbsLayer');
@@ -1044,18 +1146,31 @@ function setBulbColor(b, rgb){
 }
 
 // mirror the live LAN state so each bulb on the canvas shows its real current color
+// self-scheduling (never overlaps), pauses while the tab is hidden, backs off on errors / PIN lock
+let _pollBusy = false, _pollTimer = null;
 async function pollCurrent(){
+  if(_pollBusy) return;
+  _pollBusy = true;
+  let delay = 250;
   try{
-    const r = await fetch('/api/current'); const d = await r.json();
+    if(document.hidden){ delay = 1000; return; }
+    const r = await fetch('/api/current');
+    if(!r.ok){ delay = r.status === 401 ? 5000 : 2000; return; }
+    const d = await r.json();
     for(const b of bulbs){
       const s = d[b.ip];
       if(!s) continue;
       if(s.r != null) setBulbColor(b, [s.r, s.g, s.b]);
       if('on' in s) b.el.classList.toggle('on', !!s.on);
     }
-  }catch(e){}
+  }catch(e){ delay = 2000; }
+  finally{
+    _pollBusy = false;
+    clearTimeout(_pollTimer);
+    _pollTimer = setTimeout(pollCurrent, delay);
+  }
 }
-setInterval(pollCurrent, 200);
+document.addEventListener('visibilitychange', () => { if(!document.hidden) pollCurrent(); });
 
 // reachability (offline indicator) — polled less often than live state
 async function pollStatus(){
@@ -1066,6 +1181,8 @@ async function pollStatus(){
       if(!b.el) continue;
       if(Object.prototype.hasOwnProperty.call(online, b.ip)){
         b.el.classList.toggle('offline', online[b.ip] === false);
+        const dot = document.getElementById('sdot-' + b.id);
+        if(dot) dot.classList.toggle('off', online[b.ip] === false);
       }
     }
   }catch(e){}
@@ -1194,6 +1311,7 @@ async function saveLayout(){
   const obj = {};
   bulbs.forEach(b => obj[b.id] = {x: Math.round(b.x*1000)/1000, y: Math.round(b.y*1000)/1000, order: b.order ?? null});
   await fetch('/api/layout', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(obj)});
+  loadShow();  // order may have changed (🔗 link mode) — otherwise a sidebar drag would post the old order
 }
 
 // ---- manual link ordering ----
@@ -1352,8 +1470,9 @@ function drawWheel(){
 function wheelColorFromEvent(e){
   const c = document.getElementById('colorWheel');
   const rect = c.getBoundingClientRect();
-  const x = (e.clientX - rect.left) * (c.width / rect.width);
-  const y = (e.clientY - rect.top) * (c.height / rect.height);
+  // measure inside the 2px CSS border, otherwise picks drift toward the centre (lower saturation)
+  const x = (e.clientX - rect.left - c.clientLeft) * (c.width / c.clientWidth);
+  const y = (e.clientY - rect.top - c.clientTop) * (c.height / c.clientHeight);
   const cx = c.width/2, cy = c.height/2, R = Math.min(c.width,c.height)/2 - 1;
   const dx = x-cx, dy = y-cy, r = Math.sqrt(dx*dx+dy*dy);
   if(r > R) return null;
@@ -1367,12 +1486,31 @@ function onWheelPick(e){
   wheelColor = rgb;
   const sw = document.getElementById('wheelSwatch');
   if(sw) sw.style.background = css(rgb);
-  if(selected){ selected.color = rgb; setBulbColor(selected, rgb); api('/api/lan/control', {ip:selected.ip, cmd:{name:'color', value:{r:rgb[0],g:rgb[1],b:rgb[2]}}}); }
+  // only recolor the selected bulb while its panel is actually open (not a stale selection)
+  const panel = document.getElementById('panel');
+  const panelOpen = panel && getComputedStyle(panel).display !== 'none';
+  if(selected && panelOpen){ selected.color = rgb; setBulbColor(selected, rgb); sendColorThrottled(selected.ip, rgb); }
+}
+// Wheel drags / sliders fire 60+ events a second. Keep one request in flight per bulb and always
+// send the latest value last, so the bulb never ends on an older colour that arrived out of order.
+const _colorQ = {};
+function sendColorThrottled(ip, rgb){
+  const q = _colorQ[ip] || (_colorQ[ip] = {busy:false, next:null});
+  q.next = rgb;
+  if(q.busy) return;
+  (async function drain(){
+    q.busy = true;
+    while(q.next){
+      const c = q.next; q.next = null;
+      try{ await api('/api/lan/control', {ip, cmd:{name:'color', value:{r:c[0],g:c[1],b:c[2]}}}); }catch(_){}
+    }
+    q.busy = false;
+  })();
 }
 function paintBulb(b, rgb){
   b.color = rgb;
   setBulbColor(b, rgb);
-  api('/api/lan/control', {ip:b.ip, cmd:{name:'color', value:{r:rgb[0],g:rgb[1],b:rgb[2]}}});
+  sendColorThrottled(b.ip, rgb);
 }
 function wheelToPalette(){
   palette.push(wheelColor.slice());
@@ -1387,6 +1525,7 @@ let wheelDragging = false;
     _wc.addEventListener('pointerdown', e => { wheelDragging = true; try{ _wc.setPointerCapture(e.pointerId); }catch(_){} onWheelPick(e); });
     _wc.addEventListener('pointermove', e => { if(wheelDragging) onWheelPick(e); });
     _wc.addEventListener('pointerup', () => { wheelDragging = false; });
+    _wc.addEventListener('pointercancel', () => { wheelDragging = false; });
   }
   const _ws = document.getElementById('wheelSwatch');
   if(_ws){
@@ -2201,9 +2340,9 @@ async function loadUpNext(){
   try {
     const a = await (await fetch('/api/automation')).json();
     if(a.enabled){
-      const what = a.theme ? a.theme : (a.effect || 'effect');
-      if(a.on_at_sunset && a.sunset) rows.push({icon:'🌇', text:`<b>${a.sunset}</b> — lights on · ${what}`});
-      if(a.off_at_sunrise && a.sunrise) rows.push({icon:'🌅', text:`<b>${a.sunrise}</b> — lights off`});
+      const what = esc(a.theme ? a.theme : (a.effect || 'effect'));
+      if(a.on_at_sunset && a.sunset) rows.push({icon:'🌇', text:`<b>${esc(a.sunset)}</b> — lights on · ${what}`});
+      if(a.off_at_sunrise && a.sunrise) rows.push({icon:'🌅', text:`<b>${esc(a.sunrise)}</b> — lights off`});
     }
   } catch(e){}
   try {
@@ -2256,12 +2395,25 @@ async function delScene(name){
   await fetch('/api/scenes/'+encodeURIComponent(name), {method:'DELETE'});
   loadScenes();
 }
-function copyTrigger(name){
-  const url = location.origin + '/trigger/' + encodeURIComponent(name);
+async function copyTrigger(name){
+  // the server adds a per-scene token so the URL still works once a PIN is set
+  let path = '/trigger/' + encodeURIComponent(name);
+  try{ const r = await fetch('/api/trigger_url/' + encodeURIComponent(name)); if(r.ok) path = (await r.json()).path; }catch(e){}
+  const url = location.origin + path;
   navigator.clipboard.writeText(url).then(() => alert('copied: '+url)).catch(() => alert(url));
 }
 
-load();
+// sidebar starts just below the header, whatever height the header wraps to
+(function(){
+  const h = document.querySelector('header');
+  if(!h) return;
+  const set = () => document.documentElement.style.setProperty('--hdr-h', h.getBoundingClientRect().bottom + 'px');
+  set();
+  if(window.ResizeObserver) new ResizeObserver(set).observe(h);
+  window.addEventListener('resize', set);
+})();
+
+load();   // also refreshes the sidebar
 loadPresets();
 checkAuth();
 

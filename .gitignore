@@ -20,6 +20,10 @@ venv/
 build/
 dist/
 *.spec
+# private per-install files (PIN, session secret, room photo)
+pin.txt
+secret.key
+background.*
 
 # local data
 data/

@@ -47,11 +47,12 @@ PrismLume talks to your bulbs **directly over your local network (UDP)**, so eff
 ```bash
 docker run -d --name prismlume \
   --network host \
+  -e TZ=America/Los_Angeles \
   -v /path/to/prismlume-data:/data \
   ghcr.io/predator04/prismlume:latest
 ```
 
-Then open `http://<your-nas-ip>:8813/setup`.
+Then open `http://<your-nas-ip>:8813/setup`. Set `TZ` to your timezone, otherwise schedules and sunset automation run on UTC.
 
 > **`--network host` is required** — PrismLume discovers bulbs via UDP broadcast/multicast, which bridged Docker networks block.
 
@@ -111,11 +112,13 @@ PrismLume uses your Govee API key to pull friendly bulb names and enable cloud c
 
 ## 🔌 Trigger URLs (automation)
 
-Every scene gets a public URL:
+Every scene gets a URL — use the scene's 🔗 button to copy it:
 
 ```
-http://<your-host>:8813/trigger/<scene-name>
+http://<your-host>:8813/trigger/<scene-name>?k=<token>
 ```
+
+The `k` token lets the URL keep working after you set a PIN (Siri and Stream Deck can't log in). Without a PIN, the plain `/trigger/<scene-name>` form also works.
 
 Use it anywhere that can hit a URL — Siri Shortcuts, Stream Deck, Home Assistant, a cron job, an NFC tag.
 
@@ -173,7 +176,8 @@ docker build -t prismlume .
 
 ## 🐞 Troubleshooting
 
-- **No bulbs found by scan** — the bulb isn't joined to WiFi yet (join via Govee app), or it's on a different VLAN/subnet. Add it manually by Device ID + IP.
+- **No bulbs found by scan** — the bulb isn't joined to WiFi yet (join via Govee app), or it's on a different VLAN/subnet. Add it manually by Device ID + IP. Also allow **UDP port 4002** inbound in your firewall (bulbs reply on it), and close anything else listening on it, such as Home Assistant's Govee LAN integration. On PCs with a VPN or Hyper-V adapter, the scan may go out the wrong network adapter.
+- **Schedules fire at the wrong time (Docker)** — set the `TZ` environment variable, e.g. `TZ=Europe/London`.
 - **A bulb doesn't respond** — it's offline or its IP changed (DHCP). Give bulbs static/reserved IPs in your router, then update them via **➕ Add**.
 - **Port already in use** — set the `PORT` env var to a different port.
 - **Can't reach from another device** — the server binds `0.0.0.0` by default; allow port 8813 through your OS firewall.

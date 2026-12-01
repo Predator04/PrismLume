@@ -10,6 +10,7 @@ import time
 import json
 import socket
 import random
+import hmac
 import traceback
 import threading
 import collections
@@ -70,7 +71,31 @@ def eany(e):
 
 
 # ---- PIN gate (optional: set a PIN to protect the app on your LAN) ----
-app.secret_key = os.environ.get("PRISMLUME_SECRET", "prismlume-lan-controller")
+def _load_secret():
+    """Per-install random session secret (a hard-coded one lets anyone forge the PIN cookie)."""
+    env = os.environ.get("PRISMLUME_SECRET")
+    if env:
+        return env
+    path = os.path.join(BASE_DIR, "secret.key")
+    try:
+        with open(path, encoding="utf-8") as f:
+            s = f.read().strip()
+            if len(s) >= 32:
+                return s
+    except Exception:
+        pass
+    import secrets
+    s = secrets.token_hex(32)
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(s)
+    except Exception:
+        pass
+    return s
+
+
+app.secret_key = _load_secret()
+app.config["MAX_CONTENT_LENGTH"] = 16 * 1024 * 1024  # cap uploads / JSON bodies
 
 
 def _pin_path():
@@ -97,13 +122,37 @@ PIN = _load_pin()
 
 
 @app.before_request
+def _origin_gate():
+    """Block cross-site writes (CSRF): a web page you visit must not be able to drive your lights
+    or overwrite your config. Browsers always send Origin on cross-site POSTs."""
+    if request.method in ("GET", "HEAD", "OPTIONS"):
+        return None
+    origin = request.headers.get("Origin")
+    if not origin:  # same-origin fetches from older browsers, curl, Siri shortcuts, Stream Deck
+        return None
+    from urllib.parse import urlparse
+    if urlparse(origin).netloc.lower() != (request.host or "").lower():
+        return jsonify(error="cross-origin request blocked"), 403
+    return None
+
+
+@app.before_request
 def _auth_gate():
     if not PIN or session.get("authed"):
         return None
     pub = ("/api/auth/status", "/api/auth/login", "/version", "/ping", "/layout", "/setup", "/")
     if request.path in pub or request.path.startswith("/assets") or request.path.startswith("/static"):
         return None
+    # trigger URLs (Siri, Stream Deck) can't log in, so they carry a per-scene signed token instead
+    if request.path.startswith("/trigger/"):
+        name = request.view_args.get("name", "") if request.view_args else ""
+        if hmac.compare_digest(request.args.get("k", ""), _trigger_token(name)):
+            return None
     return jsonify(error="PIN required"), 401
+
+
+def _trigger_token(name):
+    return hmac.new(app.secret_key.encode(), ("trigger:" + name).encode(), "sha256").hexdigest()[:20]
 
 
 @app.route("/api/auth/status")
@@ -115,7 +164,7 @@ def api_auth_status():
 def api_auth_login():
     body = request.get_json(force=True) or {}
     pin = str(body.get("pin", "")).strip()
-    if not PIN or pin == PIN:
+    if not PIN or hmac.compare_digest(pin.encode(), PIN.encode()):
         session["authed"] = True
         _log("auth: unlocked")
         return jsonify(ok=True)
@@ -155,10 +204,22 @@ def _hdr():
     return {"Govee-API-Key": API_KEY, "Content-Type": "application/json"}
 
 
-def list_devices():
+_devices_cache = {"t": 0.0, "data": None}
+_devices_lock = threading.Lock()
+
+
+def list_devices(max_age=60):
+    """Govee cloud device list, cached briefly: the sidebar, scan and layout all ask for it,
+    and each uncached call can block up to 15s offline and burns the cloud rate limit."""
+    with _devices_lock:
+        if _devices_cache["data"] is not None and time.time() - _devices_cache["t"] < max_age:
+            return _devices_cache["data"]
     r = requests.get(f"{API_BASE}/v1/devices", headers=_hdr(), timeout=15)
     r.raise_for_status()
-    return r.json()
+    data = r.json()
+    with _devices_lock:
+        _devices_cache.update(t=time.time(), data=data)
+    return data
 
 
 def control(device, model, cmd):
@@ -214,6 +275,12 @@ def lan_color(ip, rgb):
 def lan_turn(ip, on):
     CURRENT.setdefault(ip, {})["on"] = bool(on)
     lan_control(ip, "turn", {"value": 1 if on else 0})
+    if not on:
+        # "off" is a one-shot that MUST land — retry so a dropped UDP packet
+        # doesn't leave the bulb stuck on (sunrise-off missed 5 bulbs this way)
+        for _ in range(2):
+            time.sleep(0.15)
+            lan_control(ip, "turn", {"value": 0})
 
 
 def lan_brightness(ip, pct):
@@ -234,6 +301,11 @@ def _probe_ip(ip):
     # CREATE_NO_WINDOW keeps the Windows ping from flashing a console window
     # on every sweep (it is absent on POSIX, hence getattr).
     no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        import ipaddress
+        ip = str(ipaddress.ip_address(str(ip).strip()))  # never pass e.g. "-f" through to ping
+    except ValueError:
+        return False
     try:
         if _plat.system() == "Windows":
             cmd = ["ping", "-n", "1", "-w", "1000", ip]
@@ -917,7 +989,12 @@ def api_chase_start():
     colors = body.get("colors")
     if not isinstance(devices, list) or not isinstance(colors, list) or not colors:
         return jsonify(error="devices and colors (lists) are required"), 400
-    step_ms = int(body.get("step_ms", 1000))
+    step_ms = max(500, _clean_step(body.get("step_ms", 1000), 1000))  # cloud API is rate-limited
+    colors = _clean_colors(colors)
+    # stop any previous cloud chase first, or pressing Start twice runs two threads (→ 429s)
+    _chase_stop.set()
+    if _chase_thread and _chase_thread.is_alive():
+        _chase_thread.join(timeout=3)
     _chase_stop.clear()
     _chase_thread = threading.Thread(target=_run_chase, args=(devices, colors, step_ms), daemon=True)
     _chase_thread.start()
@@ -1040,14 +1117,46 @@ EFFECTS = ["chase", "wave", "twinkle", "meteor", "breathe", "fire", "strobe",
           "snake2", "rainbowsnake"]
 
 
+_effect_lock = threading.RLock()
+
+
+def _clean_step(step_ms, default=400):
+    """Clamp effect speed: 0 or negative step_ms busy-loops the CPU and floods UDP."""
+    try:
+        v = int(step_ms)
+    except (TypeError, ValueError):
+        v = default
+    return max(50, min(v, 60000))
+
+
+def _clean_colors(colors, default=((255, 0, 0),)):
+    """Keep only valid [r,g,b] 0-255 triples; never return an empty list (effects do `% len`)."""
+    out = []
+    if isinstance(colors, list):
+        for c in colors:
+            if isinstance(c, (list, tuple)) and len(c) == 3:
+                try:
+                    out.append([max(0, min(255, int(x))) for x in c])
+                except (TypeError, ValueError):
+                    pass
+    return out or [list(c) for c in default]
+
+
 def start_effect(ips, effect, colors, step_ms):
     global _effect_thread
-    _effect_stop.set()
-    if _effect_thread and _effect_thread.is_alive():
-        _effect_thread.join(timeout=2)
-    _effect_stop.clear()
-    _effect_thread = threading.Thread(target=_run_effect, args=(ips, effect, colors, step_ms), daemon=True)
-    _effect_thread.start()
+    colors = _clean_colors(colors)
+    step_ms = _clean_step(step_ms)
+    ips = [ip for ip in (ips or []) if isinstance(ip, str)]
+    if effect not in EFFECTS:
+        effect = "chase"
+    # one effect at a time: HTTP handlers, the party loop, the scheduler and automation all call this
+    with _effect_lock:
+        _effect_stop.set()
+        if _effect_thread and _effect_thread.is_alive():
+            _effect_thread.join(timeout=2)
+        _effect_stop.clear()
+        _effect_thread = threading.Thread(target=_run_effect, args=(ips, effect, colors, step_ms), daemon=True)
+        _effect_thread.start()
 
 
 @app.route("/api/effect/start", methods=["POST"])
@@ -1056,8 +1165,8 @@ def api_effect_start():
     ips = body.get("ips") or []
     effect = body.get("effect", "chase")
     colors = body.get("colors") or [[255, 0, 0]]
-    step_ms = int(body.get("step_ms", 400))
-    if not ips:
+    step_ms = _clean_step(body.get("step_ms", 400))
+    if not ips or not isinstance(ips, list):
         return jsonify(error="ips is required"), 400
     if effect not in EFFECTS:
         return jsonify(error=f"unknown effect: {effect}"), 400
@@ -1297,6 +1406,68 @@ def api_layout_save():
     return jsonify(saved=True, count=len(LAYOUT))
 
 
+@app.route("/api/show", methods=["GET"])
+def api_show():
+    """All known lights — in-show (ordered) + not-in-show — for the sidebar."""
+    all_devs = []
+    if API_KEY:
+        try:
+            data = list_devices()
+            all_devs = [d for d in data.get("data", {}).get("devices", []) if d.get("controllable")]
+        except Exception:
+            all_devs = []
+    in_show, not_show = [], []
+    known = set()
+    for d in all_devs:
+        dev = d.get("device")
+        if not dev:
+            continue
+        known.add(dev)
+        item = {"id": dev, "name": NAMES.get(dev, d.get("deviceName", dev)),
+                "ip": LAN_MAP.get(dev), "order": (LAYOUT.get(dev) or {}).get("order"),
+                "in_show": dev in LAN_MAP}
+        (in_show if dev in LAN_MAP else not_show).append(item)
+    # include any in-show device the cloud didn't return (offline / different SKU)
+    for dev, ip in LAN_MAP.items():
+        if dev not in known:
+            in_show.append({"id": dev, "name": NAMES.get(dev, dev), "ip": ip,
+                            "order": (LAYOUT.get(dev) or {}).get("order"), "in_show": True})
+
+    def sk(item):
+        if item.get("order") is not None:
+            return (0, item["order"], _name_key(item["id"]))
+        return (1, 0, _name_key(item["id"]))
+
+    in_show.sort(key=sk)
+    not_show.sort(key=lambda i: _name_key(i["id"]))
+    return jsonify({"show": in_show, "not_show": not_show})
+
+
+@app.route("/api/show/reorder", methods=["POST"])
+def api_show_reorder():
+    global LAYOUT
+    body = request.get_json(force=True) or {}
+    order = body.get("order")
+    if not isinstance(order, list):
+        return jsonify(error="order list required"), 400
+    idx = 0
+    for dev in order:
+        if dev in LAN_MAP:
+            pos = LAYOUT.get(dev) or {}
+            pos["order"] = idx
+            LAYOUT[dev] = pos
+            idx += 1
+    # any in-show device absent from the list gets appended so _ordered_ips() stays deterministic
+    for dev in LAN_MAP:
+        if dev not in order:
+            pos = LAYOUT.get(dev) or {}
+            pos["order"] = idx
+            LAYOUT[dev] = pos
+            idx += 1
+    _write_json(os.path.join(BASE_DIR, "layout.json"), LAYOUT)
+    return jsonify(saved=True, count=len(LAN_MAP))
+
+
 def _res(name):
     for d in (os.path.join(RES_DIR, "assets"), RES_DIR, os.path.join(BASE_DIR, "assets"), BASE_DIR):
         path = os.path.join(d, name)
@@ -1365,8 +1536,14 @@ def api_effects():
     return jsonify(EFFECTS)
 
 
+_last_scan_error = None
+
+
 def _lan_scan(timeout=1.2, passes=3):
-    """UDP broadcast scan for Govee bulbs. Returns {device_id: ip}."""
+    """UDP broadcast scan for Govee bulbs. Returns {device_id: ip}.
+    A failure (e.g. port 4002 already taken by Home Assistant) is kept in _last_scan_error."""
+    global _last_scan_error
+    _last_scan_error = None
     found = {}
     scan = json.dumps({"msg": {"cmd": "scan", "data": {"account_topic": "reserve"}}}).encode()
     try:
@@ -1397,8 +1574,16 @@ def _lan_scan(timeout=1.2, passes=3):
                 except Exception:
                     continue
         tx.close(); rx.close()
-    except Exception:
-        pass
+    except OSError as e:
+        if getattr(e, "errno", None) in (98, 10048) or getattr(e, "winerror", None) == 10048:
+            _last_scan_error = ("UDP port 4002 is already in use by another program "
+                                "(often Home Assistant's Govee integration). Close it and scan again.")
+        else:
+            _last_scan_error = f"Network scan failed: {e}. Check that your firewall allows UDP port 4002."
+        _log(f"scan error: {e}")
+    except Exception as e:
+        _last_scan_error = f"Network scan failed: {e}"
+        _log(f"scan error: {e}")
     return found
 
 
@@ -1427,7 +1612,7 @@ def api_scan():
     refresh_names()  # pull friendly names from Govee cloud so new bulbs show real names
     found = _lan_scan()
     out = {dev: {"ip": ip, "name": NAMES.get(dev, dev)} for dev, ip in found.items()}
-    return jsonify({"found": out, "count": len(out)})
+    return jsonify({"found": out, "count": len(out), "error": _last_scan_error})
 
 
 @app.route("/api/setup", methods=["POST"])
@@ -1523,21 +1708,31 @@ def _scheduler_loop():
             ymd_hm = f"{now.tm_year}-{now.tm_mon:02d}-{now.tm_mday:02d} {hm}"
             wd = now.tm_wday
             for sch in list(SCHEDULES):
-                if not sch.get("enabled", True): continue
-                if sch.get("time") != hm: continue
-                days = sch.get("days")
-                if days and wd not in days: continue
-                sid = sch.get("id", "")
-                if last_fired.get(sid) == ymd_hm: continue
-                last_fired[sid] = ymd_hm
-                ips = _ordered_ips()
-                if ips:
-                    start_effect(ips, sch.get("effect", "chase"),
-                                 sch.get("colors", [[255, 0, 0]]),
-                                 int(sch.get("step_ms", 400)))
+                # one malformed schedule must not stop every other schedule (or automation)
+                try:
+                    if not isinstance(sch, dict): continue
+                    if not sch.get("enabled", True): continue
+                    if sch.get("time") != hm: continue
+                    days = sch.get("days")
+                    if isinstance(days, list) and days and wd not in days: continue
+                    sid = sch.get("id", "")
+                    if last_fired.get(sid) == ymd_hm: continue
+                    last_fired[sid] = ymd_hm
+                    ips = _ordered_ips()
+                    if ips:
+                        _party_stop.set()  # a schedule takes over from a running party
+                        _log(f"schedule fired: {sch.get('name') or sid}")
+                        start_effect(ips, sch.get("effect", "chase"),
+                                     sch.get("colors", [[255, 0, 0]]),
+                                     sch.get("step_ms", 400))
+                except Exception:
+                    traceback.print_exc()
+        except Exception:
+            traceback.print_exc()
+        try:
             _check_automation()
         except Exception:
-            pass
+            traceback.print_exc()
         time.sleep(20)
 
 
@@ -1556,7 +1751,7 @@ def api_schedules_add():
         "days": body.get("days"),
         "effect": body.get("effect", "chase"),
         "colors": body.get("colors", [[255, 0, 0]]),
-        "step_ms": int(body.get("step_ms", 400)),
+        "step_ms": _clean_step(body.get("step_ms", 400)),
         "name": body.get("name", ""),
         "enabled": True,
     }
@@ -1645,7 +1840,8 @@ def _check_automation():
     sr, ss = _get_sun_times(AUTOMATION.get("lat"), AUTOMATION.get("lon"))
     if sr is None:
         return
-    nighttime = (cur >= ss) or (cur < sr)
+    # in UTC (e.g. Docker with no TZ) sunset can land after midnight, i.e. ss < sr
+    nighttime = ((cur >= ss) or (cur < sr)) if ss > sr else (ss <= cur < sr)
     if nighttime and AUTOMATION.get("on_at_sunset") and not _auto_on:
         _auto_on = True
         _log("automation: sunset — turning on")
@@ -1655,14 +1851,18 @@ def _check_automation():
             if theme:
                 _start_party(theme)
             else:
+                _party_stop.set()
                 start_effect(ips, AUTOMATION.get("effect", "chase"),
                              AUTOMATION.get("colors", [[255, 200, 120]]),
-                             int(AUTOMATION.get("step_ms", 400)))
+                             AUTOMATION.get("step_ms", 400))
     elif not nighttime and AUTOMATION.get("off_at_sunrise") and _auto_on:
         _auto_on = False
         _log("automation: sunrise — turning off")
         _party_stop.set()
         _effect_stop.set()
+        # join the effect thread so no late color command lands after the off
+        if _effect_thread and _effect_thread.is_alive():
+            _effect_thread.join(timeout=3)
         for ip in LAN_MAP.values():
             lan_turn(ip, False)
 
@@ -1757,6 +1957,15 @@ def api_scenes_apply(name):
         lan_turn(ip, True)
         lan_color(ip, rgb)
     return jsonify(applied=True, name=name, bulbs=len(state))
+
+
+@app.route("/api/trigger_url/<name>")
+def api_trigger_url(name):
+    """Shareable trigger path for a scene; includes a token so it keeps working when a PIN is set."""
+    if name not in SCENES:
+        return jsonify(error="scene not found"), 404
+    from urllib.parse import quote
+    return jsonify(path=f"/trigger/{quote(name, safe='')}?k={_trigger_token(name)}")
 
 
 @app.route("/trigger/<name>")

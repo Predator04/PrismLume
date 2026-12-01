@@ -2,6 +2,12 @@ FROM python:3.12-slim
 
 WORKDIR /app
 
+# tzdata: schedules and sunset automation run on local time (set TZ, e.g. TZ=America/Los_Angeles)
+# iputils-ping: used for the online/offline bulb indicator (slim images don't ship ping)
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends tzdata iputils-ping \
+ && rm -rf /var/lib/apt/lists/*
+
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
@@ -10,6 +16,9 @@ COPY assets/ assets/
 
 # Persistent config/data lives in /data (mount a volume here)
 ENV PRISMLUME_DATA_DIR=/data
+# fixed port so the healthcheck below always matches (otherwise the app may pick 8814+)
+ENV PORT=8813
+ENV TZ=UTC
 VOLUME /data
 
 EXPOSE 8813
