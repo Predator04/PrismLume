@@ -627,7 +627,16 @@ def _online_loop():
         try:
             ips = list(LAN_MAP.values())
             for ip in ips:
-                ONLINE[ip] = _probe_ip(ip)
+                was = ONLINE.get(ip)
+                now_up = _probe_ip(ip)
+                ONLINE[ip] = now_up
+                if was is False and now_up:
+                    # a bulb was unplugged / lost power and just came back: smart bulbs power up ON,
+                    # so put it straight back into whatever state it should be in right now
+                    try:
+                        _on_bulb_back(ip)
+                    except Exception:
+                        traceback.print_exc()
             for stale in [ip for ip in list(ONLINE.keys()) if ip not in ips]:
                 ONLINE.pop(stale, None)
         except Exception:
@@ -1643,6 +1652,8 @@ def api_lan_control():
     ip = _known_ip(ip)
     if not ip:
         return jsonify(error="unknown bulb — add it first"), 404
+    if not (name == "turn" and not val):
+        _mark_manual()      # switched on / recoloured by hand: daytime auto-off leaves it alone
     if name == "color":
         if not isinstance(val, dict) or not all(isinstance(val.get(k), int) for k in ("r", "g", "b")):
             return jsonify(error="color needs {r,g,b} ints"), 400
@@ -1665,6 +1676,8 @@ def api_lan_all():
     """Master switch — turn every known bulb on or off."""
     body = request.get_json(force=True) or {}
     on = bool(body.get("on"))
+    if on:
+        _mark_manual()
     count = 0
     for ip in LAN_MAP.values():
         lan_turn(ip, on)
@@ -2315,6 +2328,11 @@ def _rediscover_loop():
                     _log(f"bulb IP changed: {NAMES.get(dev, dev)} {LAN_MAP[dev]} -> {ip}")
                     LAN_MAP[dev] = ip
                     changed = True
+                    # usually means it was power-cycled: put it back in the right state
+                    try:
+                        _on_bulb_back(ip)
+                    except Exception:
+                        traceback.print_exc()
             if changed:
                 _write_json(os.path.join(BASE_DIR, "lan_devices.json"), LAN_MAP)
         except Exception:
@@ -2548,21 +2566,86 @@ def _get_sun_times(lat, lon):
 
 
 _auto_on = False
+_manual_override = False    # you turned lights on by hand during the day: don't fight it until the next sunset/sunrise
+_last_enforce = 0.0
+
+
+def _is_night():
+    """True/False from today's sunrise/sunset, or None if they aren't known yet."""
+    sr, ss = _get_sun_times(AUTOMATION.get("lat"), AUTOMATION.get("lon"))
+    if sr is None or ss is None:
+        return None
+    now = time.localtime()
+    cur = now.tm_hour * 60 + now.tm_min
+    # in UTC (e.g. Docker with no TZ) sunset can land after midnight, i.e. ss < sr
+    return ((cur >= ss) or (cur < sr)) if ss > sr else (ss <= cur < sr)
+
+
+def _show_running():
+    return bool(PARTY_NOW.get("theme")) or bool(
+        _effect_thread and _effect_thread.is_alive() and not _effect_stop.is_set())
+
+
+def _desired_state():
+    """What the lights should be doing right now: "show" (an effect/party is running),
+    "off" (sunset automation says it's daytime and nobody switched them on by hand), or None."""
+    if _show_running():
+        return "show"
+    if AUTOMATION.get("enabled") and AUTOMATION.get("off_at_sunrise") and not _manual_override \
+            and _is_night() is False:
+        return "off"
+    return None
+
+
+def _mark_manual():
+    """Called when someone switches lights on by hand, so daytime enforcement leaves them alone."""
+    global _manual_override
+    if _is_night() is False:
+        _manual_override = True
+
+
+def _on_bulb_back(ip):
+    want = _desired_state()
+    name = NAMES.get(next((d for d, i in LAN_MAP.items() if i == ip), ""), ip)
+    if want == "off":
+        _log(f"{name} came back on during the day — turning it off (sunset automation)")
+        lan_turn(ip, False)
+        # a bulb that has just booted can answer ping a moment before it listens for commands
+        threading.Timer(6.0, lambda: _desired_state() == "off" and lan_turn(ip, False)).start()
+    elif want == "show":
+        _log(f"{name} came back — rejoining the running show")
+        lan_turn(ip, True)
+        lan_brightness(ip, 100)
+
+
+def _enforce_daytime_off():
+    """Keep the lights off during the day. Runs once right after startup / sunrise (lights may have
+    been left on, or PrismLume was restarted). After that, replugged bulbs are caught by the online
+    check; only where ping can't run (some Docker setups) is "off" re-sent every 5 minutes."""
+    global _last_enforce
+    if _desired_state() != "off":
+        return
+    now = time.time()
+    if _last_enforce and (_ping_works() or now - _last_enforce < 300):
+        return
+    _last_enforce = now
+    for ip in LAN_MAP.values():
+        lan_control(ip, "turn", {"value": 0})
+        CURRENT.setdefault(ip, {})["on"] = False
 
 
 def _check_automation():
-    global _auto_on
+    global _auto_on, _manual_override, _last_enforce
     if not AUTOMATION.get("enabled"):
         return
-    now = time.localtime()
-    cur = now.tm_hour * 60 + now.tm_min
-    sr, ss = _get_sun_times(AUTOMATION.get("lat"), AUTOMATION.get("lon"))
-    if sr is None:
+    _ensure_online_thread()     # needed to notice bulbs that get plugged back in
+    nighttime = _is_night()
+    if nighttime is None:
         return
-    # in UTC (e.g. Docker with no TZ) sunset can land after midnight, i.e. ss < sr
-    nighttime = ((cur >= ss) or (cur < sr)) if ss > sr else (ss <= cur < sr)
     if nighttime and AUTOMATION.get("on_at_sunset") and not _auto_on:
         _auto_on = True
+        _manual_override = False
+        _last_enforce = 0.0
         _log("automation: sunset — turning on")
         ips = _ordered_ips()
         if ips:
@@ -2576,6 +2659,8 @@ def _check_automation():
                              AUTOMATION.get("step_ms", 400))
     elif not nighttime and AUTOMATION.get("off_at_sunrise") and _auto_on:
         _auto_on = False
+        _manual_override = False
+        _last_enforce = time.time()      # the full "off" below counts as this morning's enforcement
         _log("automation: sunrise — turning off")
         _party_stop.set()
         _effect_stop.set()
@@ -2584,6 +2669,7 @@ def _check_automation():
             _effect_thread.join(timeout=3)
         for ip in LAN_MAP.values():
             lan_turn(ip, False)
+    _enforce_daytime_off()
 
 
 @app.route("/api/automation", methods=["GET"])
@@ -2675,6 +2761,7 @@ def api_scenes_del(name):
 @app.route("/api/scenes/<name>/apply", methods=["POST"])
 def api_scenes_apply(name):
     state = SCENES.get(name)
+    _mark_manual()
     if not state:
         return jsonify(error="scene not found"), 404
     n = 0
@@ -2699,6 +2786,7 @@ def api_trigger_url(name):
 def trigger_scene(name):
     """Public trigger URL — hit /trigger/<scene> to recall a scene (Siri, Stream Deck, bookmark)."""
     state = SCENES.get(name)
+    _mark_manual()
     if not state:
         return jsonify(error="unknown trigger"), 404
     for ip, rgb in state.items():
@@ -3153,6 +3241,7 @@ if __name__ == "__main__":
         _log(f"starting on port {_port}")
         threading.Thread(target=_scheduler_loop, daemon=True).start()
         threading.Thread(target=_rediscover_loop, daemon=True).start()
+        _ensure_online_thread()   # notices bulbs that are plugged back in (see _on_bulb_back)
         threading.Thread(target=_serve, args=(_port,), daemon=True).start()
         # PRISMLUME_NO_BROWSER=1 / PRISMLUME_NO_TRAY=1: for servers, or starting it in the background
         if not os.environ.get("PRISMLUME_NO_BROWSER"):
