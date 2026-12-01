@@ -586,7 +586,64 @@ class JingleBells(_Show):
         return out
 
 
+# ===================== music =====================
+# 17. MUSIC SYNC — reacts live to whatever the PC is playing (see music.py):
+#   every beat fires a colour ripple across the yard, the bass drives the glow, treble sparkles,
+#   and when the music goes big (a drop or chorus) the whole yard pumps in alternating colours.
+class MusicSync(_Show):
+    MUSIC = True          # the runner passes live audio to frame()
+    LENGTH = 30.0
+
+    def __init__(self, pts, colors, seed=None):
+        super().__init__(pts, colors, XMAS, seed)
+        self.seen_beats, self.k, self.ripples = 0, 0, []
+        self.bass_s, self.last_t = 0.0, None
+
+    def frame(self, t, audio=None):
+        a = audio or {}
+        dt = 0.0 if self.last_t is None else max(0.0, t - self.last_t)
+        self.last_t = t
+        bass = float(a.get("bass", 0.0))
+        # fast attack, slower release so the glow "thumps"
+        self.bass_s = bass if bass > self.bass_s else self.bass_s * (0.86 ** max(1.0, dt / 0.04))
+        beats = int(a.get("beats", 0))
+        if beats > self.seen_beats:
+            self.seen_beats = beats
+            self.k += 1
+            o = self.true[self.rnd.randrange(self.n)] if self.n else (0, 0)
+            self.ripples.append((o, t, self.pal[self.k % len(self.pal)]))
+        self.ripples = [r for r in self.ripples if t - r[1] < 1.6]
+        m = len(self.pal)
+        if a.get("silent", True) and not self.ripples:
+            # music paused: a calm warm breath instead of going dark
+            b = 0.12 + 0.08 * math.sin(t * 1.6)
+            return [scale(WARM_WHITE, b) for _ in range(self.n)]
+        intense = bool(a.get("intense"))
+        treble = float(a.get("treble", 0.0))
+        since_beat = (t - self.ripples[-1][1]) if self.ripples else 9.0
+        flash = math.exp(-since_beat / 0.12)
+        out = []
+        for i, (x, y) in enumerate(self.true):
+            px, py = self.pts[i]
+            if intense:                                       # the drop: alternate colours swap every beat
+                col = self.pal[(self.k + (i % 2)) % m]
+                c = scale(col, 0.35 + 0.65 * max(self.bass_s, flash))
+                c = add(c, scale(WHITE, flash * 0.35))
+            else:
+                base = pal_at(self.pal, px * 0.5 + py * 0.3 + self.k * 0.11)
+                c = scale(base, 0.08 + 0.45 * self.bass_s)
+                for (ox, oy), born, col in self.ripples:
+                    r = (t - born) * 1.3
+                    d = math.hypot(x - ox, y - oy)
+                    c = add(c, scale(col, math.exp(-((d - r) / 0.12) ** 2) * max(0.0, 1 - r / 2.0)))
+            if treble > 0.25 and _hash01(i, int(t * 18)) < treble * 0.18:
+                c = add(c, scale(WHITE, 0.6))
+            out.append(c)
+        return out
+
+
 SHOWS = {
+    "musicsync": MusicSync,
     "sleighride": SleighRide,
     "candyswirl": CandySwirl,
     "snowglobe": SnowGlobe,

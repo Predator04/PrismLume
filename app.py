@@ -17,6 +17,7 @@ import threading
 import collections
 import requests
 import shows
+import music
 from flask import Flask, jsonify, request, session, render_template_string
 
 app = Flask(__name__)
@@ -442,22 +443,42 @@ def _run_show(ip_list, effect, colors, step_ms):
     """Drive a frame-based show from shows.py at ~14 fps, only sending colours that changed.
     The speed slider scales show time (400 ms = normal speed)."""
     show = shows.SHOWS[effect](_bulb_positions(ip_list), colors)
-    speed = _show_speed(step_ms)
-    for ip in ip_list:
-        lan_turn(ip, True)
-        lan_brightness(ip, 100)
-    sent = {}
-    t, last = 0.0, time.monotonic()
-    while not _effect_stop.is_set():
-        now = time.monotonic()
-        t += (now - last) * speed
-        last = now
-        for ip, c in zip(ip_list, show.frame(t)):
-            c = shows.clamp(c)
-            if sent.get(ip) != c:
-                sent[ip] = c
-                lan_color(ip, c)
-        _effect_stop.wait(0.07)
+    is_music = getattr(show, "MUSIC", False)
+    # music runs in real time and refreshes faster so beats land on time
+    speed = 1.0 if is_music else _show_speed(step_ms)
+    tick = 0.04 if is_music else 0.07
+    if is_music:
+        music.LISTENER.acquire()
+    try:
+        for ip in ip_list:
+            lan_turn(ip, True)
+            lan_brightness(ip, 100)
+        sent = {}
+        t, last = 0.0, time.monotonic()
+        while not _effect_stop.is_set():
+            now = time.monotonic()
+            t += (now - last) * speed
+            last = now
+            frame = show.frame(t, music.LISTENER.snapshot()) if is_music else show.frame(t)
+            for ip, c in zip(ip_list, frame):
+                c = shows.clamp(c)
+                if sent.get(ip) != c:
+                    sent[ip] = c
+                    lan_color(ip, c)
+            _effect_stop.wait(tick)
+    finally:
+        if is_music:
+            music.LISTENER.release()
+
+
+@app.route("/api/music/status")
+def api_music_status():
+    """Live view of what the music listener hears (level, bass, beats, BPM, big moments)."""
+    ok, err = music.Listener.available()
+    s = music.LISTENER.snapshot()
+    s.update(available=ok, error=s.get("error") or err)
+    s.pop("beat_at", None)
+    return jsonify(s)
 
 
 def _run_effect(ip_list, effect, colors, step_ms):

@@ -746,6 +746,9 @@
     <option value="rainbowsnake">🌈 Rainbow Snake</option>
     <option value="thunderstorm">⛈ Thunderstorm</option>
     <option value="plasma">🌊 Plasma</option>
+    <optgroup label="🎵 Music">
+      <option value="musicsync">🎵 Music Sync (reacts to the PC's audio)</option>
+    </optgroup>
     <optgroup label="🎄 Christmas premium">
       <option value="sleighride">🛷 Sleigh Ride</option>
       <option value="candyswirl">🍭 Candy Swirl</option>
@@ -792,6 +795,7 @@
   <button class="off" onclick="surprise()" data-tip="Pick a random effect and start it">🎲 Surprise</button>
   <button class="off" id="partyBtn" onclick="toggleParty()" data-tip="Start the party mode loop">🎉 Party</button>
   <button class="off" id="xmasBtn" onclick="toggleChristmas()" data-tip="Start the Christmas theme">🎄 Christmas</button>
+  <button class="off" id="musicBtn" onclick="toggleMusic()" data-tip="Lights react to whatever this PC is playing (Spotify, YouTube…)">🎵 Music</button>
   <select id="themeSel" onchange="if(this.value){ startParty(this.value); this.value=''; }" data-tip="Watch a theme — it cycles through its effects automatically">
     <option value="">🎭 Theme…</option>
     <option value="christmas">🎄 Christmas</option>
@@ -2617,6 +2621,41 @@ async function applyUpdate(){
   })();
 }
 checkUpdates();
+
+// ---- music sync: lights react to whatever the PC is playing ----
+let musicOn = false, musicTimer = null;
+async function toggleMusic(){
+  const btn = document.getElementById('musicBtn');
+  if(musicOn){
+    musicOn = false; clearTimeout(musicTimer);
+    try{ await api('/api/effect/stop', {}); }catch(e){}
+    btn.classList.remove('active'); btn.textContent = '🎵 Music';
+    return;
+  }
+  const ips = chaseOrderIps();
+  if(!ips.length){ alert('Add some lights first.'); return; }
+  // use the palette from the top bar when it has a few colours, otherwise the Christmas colours
+  const colors = palette.length >= 2 ? palette : null;
+  const r = await fetch('/api/effect/start', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ips, effect:'musicsync', colors: colors || [[255,0,0]], step_ms: 400})});
+  if(!r.ok){ alert('Could not start Music Sync.'); return; }
+  musicOn = true; btn.classList.add('active');
+  pollMusic();
+}
+async function pollMusic(){
+  if(!musicOn) return;
+  const btn = document.getElementById('musicBtn');
+  try{
+    const s = await (await fetch('/api/music/status')).json();
+    if(s.error){ btn.textContent = '🎵 ' + (s.available ? 'No audio' : 'Unavailable'); btn.dataset.tip = s.error; }
+    else if(s.silent){ btn.textContent = '🎵 Play some music…'; }
+    else {
+      const bars = '▁▂▃▄▅▆▇█'[Math.min(7, Math.floor((s.level || 0) * 8))];
+      btn.textContent = `🎵 ${bars} ${s.bpm ? Math.round(s.bpm) + ' BPM' : 'listening'}${s.intense ? ' 🔥' : ''}`;
+    }
+  }catch(e){}
+  musicTimer = setTimeout(pollMusic, 250);
+}
 
 // ---- party playlist: now playing + every show in the running theme, editable ----
 function fxLabel(e){

@@ -2,3 +2,6 @@ flask>=3.0
 requests>=2.31
 pystray>=0.19
 Pillow>=10.0
+# music sync: capture the PC's audio output and detect beats
+numpy>=1.26
+soundcard>=0.4.3
