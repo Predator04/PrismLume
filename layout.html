@@ -910,6 +910,17 @@
     <div class="modal-sub"><b>📱 Open on your phone</b> — connect the phone to the same Wi-Fi, then scan the code or type the address. Add it to your home screen to use it like an app.</div>
     <div id="setLinks" class="set-links"></div>
 
+    <div class="modal-sub" style="margin-top:16px;"><b>💡 Lights switched on by hand during the day</b> — with sunset automation on, PrismLume keeps the lights off in daylight. If you switch them on anyway (here, in the Govee app or at the switch), they stay on this long, then go off again.</div>
+    <div class="set-row">
+      <select id="setManual" aria-label="How long lights switched on by hand stay on">
+        <option value="15">15 minutes</option><option value="30">30 minutes</option>
+        <option value="60">1 hour</option><option value="120">2 hours</option><option value="240">4 hours</option>
+        <option value="0">Until sunset</option>
+      </select>
+      <button onclick="saveManual()">Save</button>
+    </div>
+    <div id="setManualNote" class="set-note"></div>
+
     <div class="modal-sub" style="margin-top:16px;"><b>🔌 Port</b> — the number at the end of the address. Pick a fixed one so your phone bookmark never changes. PrismLume restarts to apply it (the lights pause for a few seconds).</div>
     <div class="set-row">
       <input id="setPort" type="number" min="1024" max="65535" placeholder="Automatic" aria-label="Port">
@@ -2691,6 +2702,13 @@ async function openSettings(){
   if(s.note) note += ' ⚠️ ' + s.note;
   document.getElementById('setPortNote').textContent = note;
   document.getElementById('setHosts').value = (s.allowed_hosts || []).join(', ');
+  const sel = document.getElementById('setManual'), mm = String(s.manual_minutes ?? 60);
+  if(![...sel.options].some(o => o.value === mm)){ const o = document.createElement('option'); o.value = mm; o.textContent = mm + ' minutes'; sel.appendChild(o); }
+  sel.value = mm;
+}
+async function saveManual(){
+  const {ok, d} = await postSettings({manual_minutes: parseInt(document.getElementById('setManual').value)});
+  document.getElementById('setManualNote').textContent = ok ? 'Saved.' : '⚠️ ' + (d.error || 'could not save');
 }
 async function postSettings(body){
   const r = await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});

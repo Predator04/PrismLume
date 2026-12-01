@@ -307,10 +307,12 @@ def _v_settings(d):
     port = d.get("port")
     port = int(port) if isinstance(port, (int, float)) and not isinstance(port, bool) and 1024 <= port <= 65535 else None
     hosts = [h.strip().lower()[:100] for h in (d.get("allowed_hosts") or []) if isinstance(h, str) and h.strip()]
-    return {"port": port, "allowed_hosts": hosts[:20]}
+    mm = d.get("manual_minutes", 60)
+    mm = int(mm) if isinstance(mm, (int, float)) and not isinstance(mm, bool) else 60
+    return {"port": port, "allowed_hosts": hosts[:20], "manual_minutes": max(0, min(mm, 720))}
 
 
-SETTINGS = _load_json("settings.json", {"port": None, "allowed_hosts": []}, _v_settings)
+SETTINGS = _load_json("settings.json", _v_settings({}), _v_settings)
 RUNNING_PORT = None  # set at startup
 
 
@@ -568,6 +570,7 @@ def lan_brightness(ip, pct):
 
 # ---- reachability / offline indicator (throttled background probe) ----
 ONLINE = {}  # {ip: bool}
+_offline_count = {}  # {ip: consecutive missed pings} — a bulb counts as unplugged after 2 (~1 minute)
 _online_thread = None
 _online_thread_lock = threading.Lock()
 _ONLINE_INTERVAL = 30  # seconds between full sweeps
@@ -627,10 +630,12 @@ def _online_loop():
         try:
             ips = list(LAN_MAP.values())
             for ip in ips:
-                was = ONLINE.get(ip)
                 now_up = _probe_ip(ip)
-                ONLINE[ip] = now_up
-                if was is False and now_up:
+                misses = _offline_count.get(ip, 0)
+                _offline_count[ip] = 0 if now_up else misses + 1
+                # show "offline" only after two missed checks: Wi-Fi bulbs drop the odd ping
+                ONLINE[ip] = now_up or misses + 1 < 2
+                if now_up and misses >= 2:
                     # a bulb was unplugged / lost power and just came back: smart bulbs power up ON,
                     # so put it straight back into whatever state it should be in right now
                     try:
@@ -2267,9 +2272,61 @@ def api_effects():
 _last_scan_error = None
 
 
+_udp_4002_lock = threading.Lock()   # bulbs answer on UDP 4002: scan and status checks take turns
+
+
+def _query_status(ips, timeout=1.5):
+    """Ask bulbs whether they're on (Govee LAN "devStatus"). Read-only.
+    Returns {ip: {"on": bool, "brightness": int, "color": [r, g, b]}} for the bulbs that answered."""
+    out = {}
+    want = set(ips)
+    if not want:
+        return out
+    msg = json.dumps({"msg": {"cmd": "devStatus", "data": {}}}).encode()
+    with _udp_4002_lock:
+        rx = tx = None
+        try:
+            rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            rx.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            rx.bind(("0.0.0.0", 4002))
+            rx.settimeout(0.25)
+            tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            for ip in want:
+                tx.sendto(msg, (ip, LAN_PORT))
+            end = time.time() + timeout
+            while time.time() < end and len(out) < len(want):
+                try:
+                    data, addr = rx.recvfrom(65535)
+                except socket.timeout:
+                    continue
+                try:
+                    d = json.loads(data)["msg"]
+                    if d.get("cmd") == "devStatus" and addr[0] in want:
+                        s = d.get("data") or {}
+                        c = s.get("color") or {}
+                        out[addr[0]] = {"on": bool(s.get("onOff")), "brightness": s.get("brightness"),
+                                        "color": [c.get("r", 0), c.get("g", 0), c.get("b", 0)]}
+                except Exception:
+                    continue
+        except OSError:
+            pass
+        finally:
+            for s in (rx, tx):
+                try:
+                    s and s.close()
+                except Exception:
+                    pass
+    return out
+
+
 def _lan_scan(timeout=1.2, passes=3):
     """UDP broadcast scan for Govee bulbs. Returns {device_id: ip}.
     A failure (e.g. port 4002 already taken by Home Assistant) is kept in _last_scan_error."""
+    with _udp_4002_lock:
+        return _lan_scan_locked(timeout, passes)
+
+
+def _lan_scan_locked(timeout, passes):
     global _last_scan_error
     _last_scan_error = None
     found = {}
@@ -2597,11 +2654,58 @@ def _desired_state():
     return None
 
 
-def _mark_manual():
-    """Called when someone switches lights on by hand, so daytime enforcement leaves them alone."""
-    global _manual_override
-    if _is_night() is False:
+_manual_since = 0.0     # when lights were switched on by hand during the day
+_last_status_check = 0.0
+
+
+def _manual_minutes():
+    """Settings: how long lights switched on by hand in the day stay on (0 = until sunset)."""
+    return int(SETTINGS.get("manual_minutes", 60))
+
+
+def _mark_manual(source="PrismLume"):
+    """Someone switched lights on by hand during the day: leave them on for the time set in
+    Settings (default 60 min), then switch them off again."""
+    global _manual_override, _manual_since
+    if _is_night() is False and AUTOMATION.get("enabled") and AUTOMATION.get("off_at_sunrise"):
+        if not _manual_override:
+            mins = _manual_minutes()
+            _log(f"lights switched on by hand ({source}) — "
+                 + (f"they'll go off again in {mins} min" if mins else "leaving them on until sunset"))
+            _manual_since = time.time()
         _manual_override = True
+
+
+def _daytime_manual_check():
+    """During the day (sunset automation on, no show running), once a minute:
+    - ask the bulbs if they're on, so lights switched on in the Govee app or by hand are noticed;
+    - when the hand-on time from Settings runs out, switch them off again;
+    - if everything was switched off by hand, forget the hand-on."""
+    global _manual_override, _manual_since, _last_status_check
+    if not (AUTOMATION.get("enabled") and AUTOMATION.get("off_at_sunrise")) or _show_running() \
+            or _is_night() is not False:
+        return
+    now = time.time()
+    mins = _manual_minutes()
+    if _manual_override and mins and now - _manual_since >= mins * 60:
+        _manual_override = False
+        _manual_since = 0.0
+        _log(f"hand-on time ({mins} min) is up — switching the lights off (sunset automation)")
+        for ip in LAN_MAP.values():
+            lan_turn(ip, False)
+        return
+    if now - _last_status_check < 60:
+        return
+    _last_status_check = now
+    status = _query_status(list(LAN_MAP.values()))
+    on = [ip for ip, s in status.items() if s["on"]]
+    for ip, s in status.items():
+        CURRENT.setdefault(ip, {})["on"] = s["on"]
+    if on and not _manual_override:
+        _mark_manual(source="Govee app or switch")
+    elif not on and status and _manual_override:
+        _manual_override = False          # all switched off again by hand: back to normal
+        _manual_since = 0.0
 
 
 def _on_bulb_back(ip):
@@ -2670,6 +2774,7 @@ def _check_automation():
         for ip in LAN_MAP.values():
             lan_turn(ip, False)
     _enforce_daytime_off()
+    _daytime_manual_check()
 
 
 @app.route("/api/automation", methods=["GET"])
@@ -3035,6 +3140,7 @@ def api_settings():
     port = _current_port()
     return jsonify(port=port, saved_port=SETTINGS.get("port"), env_port=os.environ.get("PORT") or None,
                    allowed_hosts=SETTINGS.get("allowed_hosts", []), note=PORT_NOTE,
+                   manual_minutes=_manual_minutes(),
                    docker=os.path.exists("/.dockerenv"),
                    links=[{"kind": a["kind"], "url": f"http://{a['ip']}:{port}"} for a in _lan_addresses()])
 
@@ -3067,6 +3173,11 @@ def api_settings_save():
         if isinstance(hosts, str):
             hosts = [h for h in re.split(r"[\s,]+", hosts) if h]
         new["allowed_hosts"] = hosts
+    if "manual_minutes" in body:
+        try:
+            new["manual_minutes"] = int(body["manual_minutes"])
+        except (TypeError, ValueError):
+            return jsonify(error="minutes must be a number"), 400
     restart = False
     if "port" in body:
         p = body["port"]
