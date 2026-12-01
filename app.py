@@ -11,6 +11,7 @@ import json
 import socket
 import random
 import hmac
+import math
 import traceback
 import threading
 import collections
@@ -366,11 +367,82 @@ def _bulb_positions(ip_list):
     return pts
 
 
+def _show_speed(step_ms):
+    return max(0.5, min(2.0, (400.0 / max(step_ms, 50)) ** 0.5))
+
+
+# how long one effect needs to "play its part" before a party moves on
+PART_MIN, PART_MAX = 10.0, 60.0
+_AMBIENT = {  # no start or end of their own: give them a good look
+    "twinkle": 15, "fire": 15, "strobe": 8, "sparkle": 15, "police": 12, "disco": 12, "jacko": 15,
+    "confetti": 15, "fireflies": 18, "fireplace": 18, "movie": 15, "candycane": 12, "marquee": 12,
+    "ocean": 18, "aurora": 20, "snowfall": 20, "star": 15, "ornament": 15,
+    "lightning": 20, "thunderstorm": 20, "solid": 10, "gradient": 10,
+}
+
+
+def _effect_length(effect, n, nc, step_ms):
+    """Seconds for one complete performance of `effect` on n bulbs: whole laps, sweeps or
+    breaths (repeated until it has had at least PART_MIN), or the full story for effects
+    that have an ending (countdown, sunset, the drop, stacker, bounce)."""
+    n = max(int(n), 1)
+    nc = max(int(nc), 1)
+    s = max(int(step_ms), 50) / 1000.0
+    if effect in shows.SHOWS:
+        return round(shows.SHOWS[effect].length(n) / _show_speed(step_ms), 2)
+    # effects that finish by themselves
+    if effect == "countdown":
+        return max(s, 3.0) + 1.5
+    if effect == "sunset":
+        return 6 * 20 + 9 * 3 + 1
+    if effect in _AMBIENT:
+        return float(_AMBIENT[effect])
+    cycle = {
+        "chase": n * s * nc,                       # every bulb has worn every colour
+        "wave": n * s,
+        "meteor": n * s,
+        "comet": n * max(s, .08),
+        "drip": n * max(s, .15),
+        "rainbowsnake": n * max(s, .1),
+        "snake2": n * max(s, .11),
+        "icicle": n * (0.6 + max(s, .12)),
+        "snakegrow": n * max(s, .12),
+        "larson": 2 * (n - 1) * max(s, .08),       # there and back
+        "snake": 2 * (n - 1) * max(s, .12),
+        "breathe": 19 * s * 2,                     # two full breaths
+        "heartbeat": 8 * (0.5 + max(s, .9)),       # eight beats
+        "sos": 2 * 5.8,                            # SOS twice
+        "rainbow": 25 * max(s, .08),               # one full turn of the colour wheel
+        "pendulum": 2 * math.pi / 0.12 * max(s, .06),
+        "plasma": 2 * math.pi / 0.06 * max(s, .06),
+        "fireworks": 10 * 1.5,                     # ten bursts
+    }.get(effect, 15.0)
+    cycle = max(cycle, 0.5)
+    reps = max(1, math.ceil(PART_MIN / cycle))     # whole cycles only: never cut one mid-way
+    total = cycle * reps
+    while total > PART_MAX and reps > 1:
+        reps -= 1
+        total = cycle * reps
+    return round(total, 2)
+
+
+@app.route("/api/effect_lengths")
+def api_effect_lengths():
+    """Natural length of every effect for this many bulbs at this speed (used by the preview)."""
+    try:
+        n = int(request.args.get("n", len(LAN_MAP) or 10))
+        step = int(request.args.get("step_ms", 400))
+        nc = int(request.args.get("nc", 3))
+    except ValueError:
+        return jsonify(error="n, step_ms and nc must be numbers"), 400
+    return jsonify({e: _effect_length(e, n, nc, step) for e in EFFECTS})
+
+
 def _run_show(ip_list, effect, colors, step_ms):
     """Drive a frame-based show from shows.py at ~14 fps, only sending colours that changed.
     The speed slider scales show time (400 ms = normal speed)."""
     show = shows.SHOWS[effect](_bulb_positions(ip_list), colors)
-    speed = max(0.5, min(2.0, (400.0 / max(step_ms, 50)) ** 0.5))
+    speed = _show_speed(step_ms)
     for ip in ip_list:
         lan_turn(ip, True)
         lan_brightness(ip, 100)
@@ -1428,15 +1500,25 @@ def _play_transition(ips, kind, stop=None):
     return True
 
 
+PARTY_NOW = {"theme": None, "effect": None, "length": 0, "started": 0}
+
+
+@app.route("/api/party/now")
+def api_party_now():
+    """What the party is playing right now and how much of its part is left."""
+    left = max(0.0, PARTY_NOW["started"] + PARTY_NOW["length"] - time.time()) if PARTY_NOW["effect"] else 0
+    return jsonify(theme=PARTY_NOW["theme"], effect=PARTY_NOW["effect"],
+                   length=PARTY_NOW["length"], remaining=round(left, 1))
+
+
 def _party_loop(theme):
     cfg = PARTY_THEMES.get(theme) or PARTY_THEMES.get("random") or {"effects": [], "palettes": []}
     effects = cfg.get("effects") or ["chase", "wave", "twinkle", "disco", "rainbow", "strobe", "fireflies"]
     palettes = cfg.get("palettes") or []
-    interval = cfg.get("interval") or (18 if theme == "christmas" else 22)
     transition = cfg.get("transition", DEFAULT_TRANSITION)
     step_lo = 250 if theme == "christmas" else 150
     step_hi = 650 if theme == "christmas" else 550
-    first = True
+    first, last = True, None
     while not _party_stop.is_set():
         ips = _ordered_ips_for_theme(cfg)
         if not ips:
@@ -1445,14 +1527,24 @@ def _party_loop(theme):
         if not first and not _play_transition(ips, transition):
             break
         first = False
-        effect = random.choice(effects)
+        # never the same show twice in a row (when there's a choice)
+        choices = [e for e in effects if e != last] or effects
+        effect = random.choice(choices)
+        last = effect
         if palettes:
             colors = list(random.choice(palettes))
         else:
             n = random.randint(3, 7)
             colors = [[random.randint(0, 255), random.randint(0, 255), random.randint(0, 255)] for _ in range(n)]
-        start_effect(ips, effect, colors, random.randint(step_lo, step_hi))
-        _party_stop.wait(interval)
+        step = random.randint(step_lo, step_hi)
+        # each show plays its whole part (full laps, the whole build-up and drop, a full stack...)
+        # instead of being cut off after a fixed number of seconds
+        length = _effect_length(effect, len(ips), len(colors), step)
+        PARTY_NOW.update(theme=theme, effect=effect, length=length, started=time.time())
+        _log(f"party: {effect} for {length:.0f}s")
+        start_effect(ips, effect, colors, step)
+        _party_stop.wait(length)
+    PARTY_NOW.update(theme=None, effect=None, length=0, started=0)
 
 
 def _start_party(theme):

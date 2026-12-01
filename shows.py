@@ -87,6 +87,13 @@ def normalize(pts):
 
 
 class _Show:
+    # how much show time one full "part" takes, so a party lets it finish instead of cutting it off
+    LENGTH = 15.0
+
+    @classmethod
+    def length(cls, n):
+        return cls.LENGTH
+
     def __init__(self, pts, colors, default_pal, seed=None):
         self.n = len(pts)
         self.raw = list(pts)
@@ -103,6 +110,8 @@ class _Show:
 
 # 1. RIPPLE — rings of colour spread out from a random bulb across the real layout, overlapping
 class Ripple(_Show):
+    LENGTH = 8 * 1.1 + 1.7 / 0.6        # eight ripples, the last one rolls all the way out
+
     def __init__(self, pts, colors, seed=None):
         super().__init__(pts, colors, PALETTES["Neon"], seed)
         self.rings, self.next_t, self.k = [], 0.0, 0
@@ -129,6 +138,8 @@ class Ripple(_Show):
 
 # 2. SEARCHLIGHT — a beam sweeps edge to edge across the yard, changing colour at each end
 class Searchlight(_Show):
+    LENGTH = 4 / 0.32                    # four there-and-back sweeps
+
     def __init__(self, pts, colors, seed=None):
         super().__init__(pts, colors, PALETTES["Ice & Fire"], seed)
 
@@ -149,6 +160,8 @@ class Searchlight(_Show):
 
 # 3. LAVA LAMP — slow molten blobs drifting through the layout, smooth blends
 class LavaLamp(_Show):
+    LENGTH = 30.0                        # slow and ambient: give it time to drift
+
     def __init__(self, pts, colors, seed=None):
         super().__init__(pts, colors, PALETTES["Lava Lamp"], seed)
 
@@ -164,6 +177,8 @@ class LavaLamp(_Show):
 
 # 4. DNA — two colour strands travel in opposite directions and flash white where they cross
 class DNA(_Show):
+    LENGTH = 8 / 0.55                    # eight crossings
+
     def __init__(self, pts, colors, seed=None):
         super().__init__(pts, colors, [[0, 200, 255], [255, 0, 160]], seed)
 
@@ -180,6 +195,24 @@ class DNA(_Show):
 
 # 5. BOUNCE — a ball of light drops down the chain with real gravity and bounces until it settles
 class Bounce(_Show):
+    BALLS = 3
+
+    @classmethod
+    def length(cls, n):
+        """Three balls, each dropped and bounced until it settles (same physics as frame())."""
+        y = v = 0.0
+        t, dt, settled = 0.0, 0.01, 0
+        while settled < cls.BALLS and t < 120:
+            v += 2.4 * dt
+            y += v * dt
+            if y >= 1.0:
+                y, v = 1.0, -v * 0.74
+                if abs(v) < 0.35:
+                    y = v = 0.0
+                    settled += 1
+            t += dt
+        return t + 0.3
+
     def __init__(self, pts, colors, seed=None):
         super().__init__(pts, colors, PALETTES["Tropical"], seed)
         self.y, self.v, self.k, self.last, self.hit = 0.0, 0.0, 0, None, -9.0
@@ -211,6 +244,8 @@ class Bounce(_Show):
 
 # 6. SYNTHWAVE — scrolling neon gradient that pumps on a 118 BPM beat, with a laser every bar
 class Synthwave(_Show):
+    LENGTH = 32 * 60 / 118               # eight bars of four beats
+
     def __init__(self, pts, colors, seed=None):
         super().__init__(pts, colors, PALETTES["Synthwave"], seed)
 
@@ -227,6 +262,8 @@ class Synthwave(_Show):
 
 # 7. GALAXY — a slow nebula drifts behind twinkling stars and the odd shooting star
 class Galaxy(_Show):
+    LENGTH = 30.0
+
     def __init__(self, pts, colors, seed=None):
         super().__init__(pts, colors, PALETTES["Galaxy"], seed)
         self.stars, self.last, self.shoot = {}, None, None
@@ -259,6 +296,12 @@ class Galaxy(_Show):
 
 # 8. STACKER — colour blocks drop down the chain and pile up; when full it flashes and clears
 class Stacker(_Show):
+    @classmethod
+    def length(cls, n):
+        """Every block falls to its slot, the full stack celebrates and clears."""
+        speed = max(8.0, n * 0.9)
+        return sum((n - 1 - k) / speed for k in range(n)) + 1.6 + 0.3
+
     def __init__(self, pts, colors, seed=None):
         super().__init__(pts, colors, PALETTES["Cotton Candy"] + PALETTES["Cyberpunk"], seed)
         self.stack, self.drop_t, self.clear_t, self.land_t = [], 0.0, None, -9.0
@@ -296,6 +339,8 @@ class Stacker(_Show):
 
 # 9. GLITCH — a cool gradient that keeps getting hit by RGB-split glitches, dropouts and shifts
 class Glitch(_Show):
+    LENGTH = 15.0
+
     def __init__(self, pts, colors, seed=None):
         super().__init__(pts, colors, [[0, 220, 255], [180, 0, 255], [255, 0, 120]], seed)
         self.ev, self.next_t = None, 0.8
@@ -326,6 +371,7 @@ class Glitch(_Show):
 # 10. THE DROP — builds up faster and faster, a beat of silence, then the drop hits on 128 BPM
 class Drop(_Show):
     CYCLE = 14.0
+    LENGTH = CYCLE                       # one build-up, silence and drop
 
     def __init__(self, pts, colors, seed=None):
         super().__init__(pts, colors, PALETTES["Neon"], seed)

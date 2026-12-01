@@ -1780,6 +1780,12 @@ async function startTheme(name){
 }
 
 let sim = { raf: null, theme: null, effect: 'solid', colors: [], effectStart: 0, effectDur: 22000, running: false };
+// natural length of each show (seconds) for this many bulbs — from the server, so the preview
+// moves on at the same moments the real party does
+let EFFECT_LENGTHS = {};
+async function loadEffectLengths(n){
+  try{ EFFECT_LENGTHS = await (await fetch('/api/effect_lengths?n=' + Math.max(1, n || 10) + '&step_ms=400')).json(); }catch(e){}
+}
 function shade(rgb, f){
   const m = rgb.match(/\d+/g);
   if(!m) return rgb;
@@ -2179,7 +2185,8 @@ function pickSimEffect(){
     sim.colors = Array.from({length:n}, () => `rgb(${Math.floor(Math.random()*256)},${Math.floor(Math.random()*256)},${Math.floor(Math.random()*256)})`);
   }
   sim.effectStart = performance.now();
-  sim.effectDur = (sim.theme === 'christmas' ? 18 : 22) * 1000;
+  // play each show's whole part, same as the real party loop (falls back to 20s if unknown)
+  sim.effectDur = (EFFECT_LENGTHS[sim.effect] || 20) * 1000;
 }
 // ---- preview of the position-aware shows (mirrors shows.py closely enough to judge them) ----
 const NEW_SHOW_PAL = {
@@ -2293,8 +2300,9 @@ function tick(now){
   renderSim((now - sim.effectStart)/1000);
   sim.raf = requestAnimationFrame(tick);
 }
-function startSim(name){
+async function startSim(name){
   stopSim();
+  if(!Object.keys(EFFECT_LENGTHS).length) await loadEffectLengths(simBulbs.length);
   sim.theme = name;
   sim.running = true;
   pickSimEffect();
