@@ -271,6 +271,16 @@
   #sidebar .s-top button{ min-height:0; padding:2px 9px; font-size:15px; line-height:1.2; }
   /* hidden lights panel: canvas takes the full width */
   body.sb-hidden #sidebar{ display:none; }
+  /* pull tab on the left edge to bring the hidden panel back, right where it was */
+  #sbShow{
+    display:none; position:fixed; left:0; top:calc(var(--hdr-h, 100px) + 14px); z-index:6;
+    padding:14px 7px; border-radius:0 12px 12px 0; border:1px solid var(--stroke); border-left:0;
+    background:var(--glass); backdrop-filter:blur(18px); -webkit-backdrop-filter:blur(18px);
+    color:var(--ink); cursor:pointer; font-size:12px; font-weight:600; letter-spacing:.06em;
+    writing-mode:vertical-rl; box-shadow:4px 0 18px rgba(0,0,0,0.35); min-height:0;
+  }
+  #sbShow:hover{ background:rgba(107,140,255,0.25); }
+  body.sb-hidden #sbShow{ display:block; }
   body.sb-hidden #yard{ margin-left:8px; }
   #sbToggle.active{ background:rgba(107,140,255,0.22); }
   #sidebar .s-head{ padding:13px 14px 6px; font-size:10.5px; letter-spacing:.1em; text-transform:uppercase; color:var(--ink-dim); }
@@ -769,6 +779,7 @@
   <button class="off" id="sbToggle" onclick="toggleSidebar()" aria-pressed="true" data-tip="Show or hide the lights panel on the left">☰ Lights</button>
 </header>
 
+<button id="sbShow" onclick="toggleSidebar(true)" aria-label="Show lights panel" data-tip="Show the lights panel">» Lights</button>
 <div id="sidebar">
   <div class="s-top">
     <div class="s-head">In show — drag to reorder</div>
