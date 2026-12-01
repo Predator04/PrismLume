@@ -3,7 +3,11 @@
 What's new in each PrismLume release. The Windows app shows a banner when a new version is out, and **Update now** installs it.
 
 ## [Unreleased]
+### Added
+- **Warm ↔ cool white.** Click a bulb and slide from candle-warm to daylight-cool, using the bulb's own white mode. ([#3](https://github.com/Predator04/PrismLume/issues/3))
+
 ### Changed
+- PrismLume now asks before anything you can't undo: deleting a party theme, schedule or scene, importing a backup over your setup, removing the background photo, or clearing the log. ([#5](https://github.com/Predator04/PrismLume/issues/5))
 - On phones, the toolbar is now one row you swipe sideways, so the lights get the whole screen. Before, it wrapped into about ten rows of buttons.
 
 ## [2.24.3] - 2026-12-01

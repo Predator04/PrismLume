@@ -568,6 +568,25 @@ def lan_brightness(ip, pct):
     lan_control(ip, "brightness", {"value": int(pct)})
 
 
+def _kelvin_rgb(k):
+    """Approximate on-screen colour of a white at k kelvin (for the dashboard's bulb glow)."""
+    import math as _m
+    t = k / 100.0
+    r = 255 if t <= 66 else 329.7 * (t - 60) ** -0.1332
+    g = 99.47 * _m.log(t) - 161.1 if t <= 66 else 288.1 * (t - 60) ** -0.0755
+    b = 255 if t >= 66 else (0 if t <= 19 else 138.5 * _m.log(t - 10) - 305.0)
+    return [int(max(0, min(255, v))) for v in (r, g, b)]
+
+
+def lan_kelvin(ip, k):
+    """Tunable white: the bulb's own white mode (warmer/cooler), not an RGB mix."""
+    k = int(max(2000, min(9000, int(k))))
+    s = CURRENT.setdefault(ip, {})
+    r, g, b = _kelvin_rgb(k)
+    s.update({"r": r, "g": g, "b": b, "kelvin": k})
+    lan_control(ip, "colorwc", {"color": {"r": 0, "g": 0, "b": 0}, "colorTemInKelvin": k})
+
+
 # ---- reachability / offline indicator (throttled background probe) ----
 ONLINE = {}  # {ip: bool}
 _offline_count = {}  # {ip: consecutive missed pings} — a bulb counts as unplugged after 2 (~1 minute)
@@ -1671,6 +1690,11 @@ def api_lan_control():
         except (TypeError, ValueError):
             return jsonify(error="brightness must be an int"), 400
         lan_brightness(ip, b)
+    elif name == "kelvin":
+        try:
+            lan_kelvin(ip, int(val))
+        except (TypeError, ValueError):
+            return jsonify(error="kelvin must be a number (2000-9000)"), 400
     else:
         return jsonify(error=f"unknown cmd name: {name}"), 400
     return jsonify(ok=True)
