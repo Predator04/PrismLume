@@ -2,7 +2,13 @@
 
 What's new in each PrismLume release. The Windows app shows a banner when a new version is out, and **Update now** installs it.
 
-## [Unreleased]
+## [2.27.0] - 2026-12-01
+### Added
+- **Android companion app** (`PrismLume.apk` on the release page). Scan the QR code in ⚙️ Settings to connect, then:
+  - **Notifications** when a show starts or ends, a bulb goes offline or comes back, rain is likely before showtime, or an update is out. Each can be turned off.
+  - **Controls:** what's playing, the on/off countdown, the weather, party themes, Stop, and all lights on/off.
+  - **Song shows:** pick a song on your phone. The app finds its beats, plays it, and the lights follow the beat in time with the music.
+
 ### Fixed
 - Lights on weak or power-saving Wi-Fi could show ⚠ "not responding" for a moment while they were fine. PrismLume now waits longer for an answer, asks the bulb directly before counting a miss, and only shows a bulb offline after about 90 seconds of silence.
 

@@ -64,6 +64,7 @@ jobs:
           ---
           **Download:** \`PrismLume.exe\` below. Already using PrismLume? Click **Update now** in the app's banner.
           First run: if Windows says *"Windows protected your PC"*, click **More info → Run anyway** (the app isn't code-signed).
+          Android: \`PrismLume.apk\` below (companion app: notifications, controls, song shows). Open it on your phone and allow installing from your browser.
           Docker: \`docker pull ghcr.io/predator04/prismlume:${GITHUB_REF_NAME}\`
           SHA-256 of PrismLume.exe: \`$sha\`
           EOF
@@ -77,6 +78,30 @@ jobs:
           files: |
             dist/PrismLume.exe
             dist/PrismLume.exe.sha256
+
+  android:
+    needs: test
+    uses: ./.github/workflows/android.yml
+    with:
+      version: ${{ github.ref_name }}
+    secrets: inherit
+
+  # waits for windows-exe so only one job creates the release
+  attach-apk:
+    needs: [android, windows-exe]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        with:
+          name: PrismLume-apk
+      - run: sha256sum PrismLume.apk > PrismLume.apk.sha256 && cat PrismLume.apk.sha256
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65  # v2
+        with:
+          files: |
+            PrismLume.apk
+            PrismLume.apk.sha256
 
   docker:
     needs: test
