@@ -103,6 +103,7 @@ fun App() {
     LaunchedEffect(Unit) {
         if (Build.VERSION.SDK_INT >= 33 && !Notify.canPost(ctx)) askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
         runCatching { Notify.check(ctx) }        // catch up on alerts whenever the app opens
+        Updater.check(ctx)                        // a newer app on GitHub? (shows a card on the Lights tab)
     }
     Column(Modifier.fillMaxSize().background(Color(0xFF070A16)).statusBarsPadding()) {
         Header()
@@ -196,6 +197,12 @@ fun LightsScreen(prefs: Prefs) {
     }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        if (Updater.available) Section("Update") {
+            Text("PrismLume app ${Updater.latest} is out (you have ${Updater.installed(ctx)}).", color = Color.White)
+            Spacer(Modifier.height(8.dp))
+            UpdateButtons()
+        }
+        LiveView(api)
         Section("Status") {
             Text(status, color = Color.White, fontSize = 14.sp)
             if (SongPlayer.playing || SongPlayer.syncing) {
@@ -257,6 +264,78 @@ fun LightsScreen(prefs: Prefs) {
         }
         if (message.isNotEmpty()) Text(message, color = Dim, modifier = Modifier.padding(16.dp, 4.dp))
         Spacer(Modifier.height(12.dp))
+    }
+}
+
+/** ⬆ Update (downloads, checks and opens the installer) or Check for updates. */
+@Composable
+fun UpdateButtons() {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    if (Updater.busy) {
+        LinearProgressIndicator(progress = { Updater.progress }, modifier = Modifier.fillMaxWidth())
+        Text(Updater.message, color = Dim, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+    } else if (Updater.available) {
+        Button(onClick = { scope.launch { Updater.install(ctx) } }, shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2AD3B9))) {
+            Text("⬆ Update to ${Updater.latest}", color = Color(0xFF071018), fontWeight = FontWeight.Bold)
+        }
+    } else {
+        OutlinedButton(onClick = { scope.launch { Updater.check(ctx) } }) { Text("Check for updates") }
+    }
+}
+
+/** One bulb as the live view draws it: where it sits (0..1) and what it shows right now. */
+data class LiveBulb(val x: Float, val y: Float, val color: Color, val lit: Boolean, val online: Boolean)
+
+/**
+ * The house as PrismLume sees it: every bulb at its spot on your layout, glowing in the colour it
+ * is showing right now. Refreshes about 4 times a second while the Lights tab is open.
+ */
+@Composable
+fun LiveView(api: Api) {
+    var bulbs by remember { mutableStateOf(listOf<LiveBulb>()) }
+    LaunchedEffect(api) {
+        while (isActive) {
+            runCatching {
+                bulbs = api.get("/api/live", 3000).getJSONArray("bulbs").objects().map { b ->
+                    val rgb = b.getJSONArray("rgb")
+                    val r = rgb.getInt(0); val g = rgb.getInt(1); val bl = rgb.getInt(2)
+                    LiveBulb(b.optDouble("x").toFloat(), b.optDouble("y").toFloat(), Color(r, g, bl),
+                        b.optBoolean("on") && maxOf(r, g, bl) > 8, b.optBoolean("online", true))
+                }
+            }
+            delay(250)
+        }
+    }
+    if (bulbs.isEmpty()) return
+    Section("Live") {
+        val xs = bulbs.map { it.x }; val ys = bulbs.map { it.y }
+        val minX = xs.min(); val maxX = xs.max(); val minY = ys.min(); val maxY = ys.max()
+        val spanX = maxOf(maxX - minX, 0.001f); val spanY = maxOf(maxY - minY, 0.001f)
+        androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(130.dp)
+            .background(Color(0xFF05070F), RoundedCornerShape(12.dp))) {
+            val pad = 22.dp.toPx()
+            val w = size.width - 2 * pad; val h = size.height - 2 * pad
+            // keep the house's shape: same scale both ways, centred
+            val s = minOf(w / spanX, if (spanY < 0.01f) Float.MAX_VALUE else h / spanY)
+            val ox = pad + (w - spanX * s) / 2; val oy = pad + (h - spanY * s) / 2
+            val radius = minOf(14.dp.toPx(), w / bulbs.size * 0.45f)
+            for (b in bulbs) {
+                val c = androidx.compose.ui.geometry.Offset(ox + (b.x - minX) * s,
+                    if (spanY < 0.01f) size.height / 2 else oy + (b.y - minY) * s)
+                if (b.lit) {
+                    drawCircle(Brush.radialGradient(listOf(b.color.copy(alpha = 0.55f), Color.Transparent),
+                        center = c, radius = radius * 2.6f), radius * 2.6f, c)
+                    drawCircle(b.color, radius, c)
+                    drawCircle(Color.White.copy(alpha = 0.35f), radius * 0.35f, c)
+                } else {
+                    drawCircle(Color(0xFF1A2040), radius, c)
+                }
+                if (!b.online) drawCircle(Color(0xFFFF5A5A), radius * 0.3f,
+                    androidx.compose.ui.geometry.Offset(c.x + radius * 0.8f, c.y - radius * 0.8f))
+            }
+        }
     }
 }
 
@@ -440,6 +519,12 @@ fun SettingsScreen(prefs: Prefs, onConnected: () -> Unit) {
             OutlinedButton(onClick = { scope.launch {
                 message = runCatching { "✓ Checked — ${Notify.check(ctx)} new" }.getOrElse { "⚠ ${it.message}" }
             } }) { Text("Check now") }
+        }
+        Section("App update") {
+            Text("This app: version ${Updater.installed(ctx)}", color = Color.White)
+            if (Updater.message.isNotEmpty()) Text(Updater.message, color = Dim, fontSize = 13.sp)
+            Spacer(Modifier.height(8.dp))
+            UpdateButtons()
         }
         Text("PrismLume companion ${appVersion(ctx)}", color = Dim, fontSize = 12.sp, modifier = Modifier.padding(16.dp))
     }

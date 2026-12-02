@@ -1849,6 +1849,22 @@ def api_control():
     return jsonify(control(dev, model, cmd))
 
 
+@app.route("/api/live")
+def api_live():
+    """What every bulb is showing right now (the colour last sent to it) and where it sits on the
+    layout, so the phone app can draw the show live."""
+    ips = _ordered_ips()
+    ip2dev = {ip: dev for dev, ip in LAN_MAP.items()}
+    out = []
+    for ip, (x, y) in zip(ips, _bulb_positions(ips)):
+        s = CURRENT.get(ip, {})
+        on = s.get("on", True)
+        rgb = [s.get("r", 0), s.get("g", 0), s.get("b", 0)] if on else [0, 0, 0]
+        out.append({"ip": ip, "name": NAMES.get(ip2dev.get(ip, ""), ip), "x": round(x, 4), "y": round(y, 4),
+                    "rgb": rgb, "on": bool(on), "online": ONLINE.get(ip, True)})
+    return jsonify(bulbs=out, t=round(time.time(), 3))
+
+
 @app.route("/api/state")
 def api_state():
     if not API_KEY:
