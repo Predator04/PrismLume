@@ -165,6 +165,7 @@ fun fmtLeft(seconds: Double): String {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LightsScreen(prefs: Prefs) {
+    val ctx = LocalContext.current
     val api = remember(prefs.server) { Api(prefs.server) }
     val scope = rememberCoroutineScope()
     var status by remember { mutableStateOf("Connecting…") }
@@ -197,6 +198,10 @@ fun LightsScreen(prefs: Prefs) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Section("Status") {
             Text(status, color = Color.White, fontSize = 14.sp)
+            if (SongPlayer.playing || SongPlayer.syncing) {
+                Spacer(Modifier.height(6.dp))
+                Text("🎶 ${SongPlayer.title} · ${SongPlayer.message}", color = Color(0xFF2AD3B9), fontSize = 15.sp)
+            }
             val np = nowPlaying
             if (np != null && !np.isNull("effect")) {
                 Spacer(Modifier.height(6.dp))
@@ -228,7 +233,7 @@ fun LightsScreen(prefs: Prefs) {
         }
         Section("Quick") {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { act("Stopped") {
+                OutlinedButton(onClick = { SongPlayer.stop(ctx, tellServer = false); act("Stopped") {
                     api.post("/api/party/stop"); api.post("/api/effect/stop"); api.post("/api/music/song/stop")
                 } }) { Text("⏹ Stop") }
                 OutlinedButton(onClick = { act("All on") { api.post("/api/lan/all", JSONObject().put("on", true)) } }) { Text("💡 All on") }
@@ -257,105 +262,43 @@ fun themeLabel(t: String) = when (t) {
 @Composable
 fun SongScreen(prefs: Prefs) {
     val ctx = LocalContext.current
-    val api = remember(prefs.server) { Api(prefs.server) }
-    val scope = rememberCoroutineScope()
-    var uri by remember { mutableStateOf<Uri?>(null) }
-    var title by remember { mutableStateOf("") }
-    var map by remember { mutableStateOf<BeatMap?>(null) }
-    var progress by remember { mutableFloatStateOf(0f) }
-    var analysing by remember { mutableStateOf(false) }
-    var playing by remember { mutableStateOf(false) }
-    var played by remember { mutableFloatStateOf(0f) }
-    var message by remember { mutableStateOf("") }
+    val sp = SongPlayer
     var nudge by remember { mutableFloatStateOf(prefs.syncNudgeMs.toFloat()) }
-    var player by remember { mutableStateOf<MediaPlayer?>(null) }
-    var job by remember { mutableStateOf<Job?>(null) }
-
-    DisposableEffect(Unit) { onDispose { player?.release() } }
 
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { picked ->
-        if (picked == null) return@rememberLauncherForActivityResult
-        uri = picked
-        title = ctx.contentResolver.query(picked, null, null, null, null)?.use { c ->
-            val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            if (c.moveToFirst() && i >= 0) c.getString(i) else null
-        }?.substringBeforeLast('.') ?: "Song"
-        map = null
-        analysing = true
-        message = ""
-        scope.launch {
-            map = runCatching {
-                withContext(Dispatchers.Default) { BeatAnalyzer.analyze(ctx, picked) { p -> progress = p } }
-            }.getOrElse { message = "⚠ Couldn't read that song: ${it.message}"; null }
-            analysing = false
-        }
-    }
-
-    fun stop() {
-        job?.cancel()
-        player?.run { runCatching { stop() }; release() }
-        player = null
-        playing = false
-        scope.launch { runCatching { api.post("/api/music/song/stop") } }
-    }
-
-    fun play() {
-        val m = map ?: return
-        val u = uri ?: return
-        job = scope.launch {
-            message = "Syncing with PrismLume…"
-            runCatching {
-                val mp = withContext(Dispatchers.IO) { MediaPlayer().apply { setDataSource(ctx, u); prepare() } }
-                player = mp
-                val offset = api.clockOffsetMs()                         // server time = phone time + offset
-                val startLocal = System.currentTimeMillis() + 2000        // 2 s to get everything ready
-                val startServer = (startLocal + offset + nudge.toLong()) / 1000.0
-                val body = JSONObject().put("title", title).put("duration", m.durationS)
-                    .put("beats", JSONArray(m.beats)).put("energy", JSONArray(m.energy))
-                    .put("step", m.stepS).put("start_at", startServer)
-                api.post("/api/music/song", body)
-                delay(maxOf(0, startLocal - System.currentTimeMillis()))
-                mp.start()
-                playing = true
-                message = "▶ Playing — the lights follow the beat"
-                mp.setOnCompletionListener { playing = false; message = "Song finished" }
-                while (isActive && playing) {
-                    played = runCatching { mp.currentPosition / 1000f / m.durationS.toFloat() }.getOrDefault(0f)
-                    delay(250)
-                }
-            }.onFailure { if (it !is kotlinx.coroutines.CancellationException) { message = "⚠ ${it.message}"; stop() } }
-        }
+        if (picked != null) sp.pick(ctx, picked)
     }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Section("Play a song with the lights") {
             Text("Pick a song on this phone. PrismLume works out its beats, then the phone plays it out loud " +
-                "while the lights hit every beat.", color = Dim, fontSize = 13.sp)
+                "while the lights hit every beat. It keeps playing if you switch tabs or turn the screen off.",
+                color = Dim, fontSize = 13.sp)
             Spacer(Modifier.height(10.dp))
-            Button(onClick = { pick.launch(arrayOf("audio/*")) }, enabled = !analysing && !playing,
+            Button(onClick = { pick.launch(arrayOf("audio/*")) }, enabled = !sp.analysing && !sp.playing && !sp.syncing,
                 shape = RoundedCornerShape(12.dp)) { Text("🎶 Pick a song") }
-            if (analysing) {
+            if (sp.analysing) {
                 Spacer(Modifier.height(10.dp))
-                Text("Finding the beats in $title…", color = Color.White)
-                LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+                Text("Finding the beats in ${sp.title}…", color = Color.White)
+                LinearProgressIndicator(progress = { sp.progress }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
             }
-            map?.let { m ->
+            sp.map?.let { m ->
                 Spacer(Modifier.height(10.dp))
-                Text(title, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Text(sp.title, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                 Text("${fmtLeft(m.durationS)} · ${m.beats.size} beats · ~${BeatAnalyzer.bpm(m)} BPM", color = Dim)
                 Spacer(Modifier.height(10.dp))
-                if (!playing) {
-                    Button(onClick = { play() }, shape = RoundedCornerShape(12.dp),
+                if (!sp.playing && !sp.syncing) {
+                    Button(onClick = { sp.play(ctx, prefs) }, shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2AD3B9))) {
                         Text("▶ Play with lights", color = Color(0xFF071018), fontWeight = FontWeight.Bold)
                     }
                 } else {
-                    LinearProgressIndicator(progress = { played }, modifier = Modifier.fillMaxWidth())
+                    LinearProgressIndicator(progress = { sp.played }, modifier = Modifier.fillMaxWidth())
                     Spacer(Modifier.height(8.dp))
-                    OutlinedButton(onClick = { stop() }) { Text("⏹ Stop") }
+                    OutlinedButton(onClick = { sp.stop(ctx) }) { Text("⏹ Stop") }
                 }
             }
-            if (message.isNotEmpty()) Text(message, color = Dim, modifier = Modifier.padding(top = 8.dp))
+            if (sp.message.isNotEmpty()) Text(sp.message, color = Dim, modifier = Modifier.padding(top = 8.dp))
         }
         Section("Sync") {
             Text("Lights a little early? A Bluetooth speaker or FM radio adds delay — slide right until " +
