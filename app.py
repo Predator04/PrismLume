@@ -593,7 +593,8 @@ def lan_kelvin(ip, k):
 
 # ---- reachability / offline indicator (throttled background probe) ----
 ONLINE = {}  # {ip: bool}
-_offline_count = {}  # {ip: consecutive missed pings} — a bulb counts as unplugged after 2 (~1 minute)
+_offline_count = {}  # {ip: consecutive missed checks}
+_OFFLINE_AFTER = 3   # missed checks (30 s apart) before a bulb shows offline / counts as unplugged
 _online_thread = None
 _online_thread_lock = threading.Lock()
 _ONLINE_INTERVAL = 30  # seconds between full sweeps
@@ -636,14 +637,21 @@ def _probe_ip(ip):
     if not _ping_works():
         return True          # can't tell: don't claim the bulb is offline
     try:
+        # 2 s, not 1 s: bulbs on weak or power-saving Wi-Fi often take 0.5–1 s to answer
         if _plat.system() == "Windows":
-            cmd = ["ping", "-n", "1", "-w", "1000", ip]
+            cmd = ["ping", "-n", "1", "-w", "2000", ip]
         else:
-            cmd = ["ping", "-c", "1", "-W", "1", ip]
+            cmd = ["ping", "-c", "1", "-W", "2", ip]
         r = subprocess.run(cmd, stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL, timeout=3,
+                           stderr=subprocess.DEVNULL, timeout=4,
                            creationflags=no_win)
-        return r.returncode == 0
+        if r.returncode == 0:
+            return True
+    except Exception:
+        pass
+    # no ping answer: ask the bulb itself before calling it offline (some ignore the odd ping)
+    try:
+        return ip in _query_status([ip], timeout=1.0)
     except Exception:
         return False
 
@@ -656,9 +664,9 @@ def _online_loop():
                 now_up = _probe_ip(ip)
                 misses = _offline_count.get(ip, 0)
                 _offline_count[ip] = 0 if now_up else misses + 1
-                # show "offline" only after two missed checks: Wi-Fi bulbs drop the odd ping
-                ONLINE[ip] = now_up or misses + 1 < 2
-                if now_up and misses >= 2:
+                # show "offline" only after three missed checks (~90 s): Wi-Fi bulbs go quiet now and then
+                ONLINE[ip] = now_up or misses + 1 < _OFFLINE_AFTER
+                if now_up and misses >= _OFFLINE_AFTER:
                     # a bulb was unplugged / lost power and just came back: smart bulbs power up ON,
                     # so put it straight back into whatever state it should be in right now
                     try:

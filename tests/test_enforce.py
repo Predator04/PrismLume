@@ -33,7 +33,7 @@ def test_online_check_notices_the_bulb_coming_back(daytime, sent, monkeypatch):
     A = daytime
     A.ONLINE.clear()
     A._offline_count.clear()
-    A._offline_count["192.0.2.4"] = 2                    # it was unplugged for two checks (~1 min)
+    A._offline_count["192.0.2.4"] = 3                    # it was unplugged for three checks (~90 s)
     monkeypatch.setattr(A, "_probe_ip", lambda ip: True)  # ...and now answers again
     monkeypatch.setattr(A.time, "sleep", lambda s: (_ for _ in ()).throw(SystemExit))
     with pytest.raises(SystemExit):
@@ -45,7 +45,7 @@ def test_a_wifi_blip_is_not_mistaken_for_a_replug(daytime, sent, monkeypatch):
     """One missed ping (the bulb was there all along) must not switch a hand-on light off."""
     A = daytime
     A._offline_count.clear()
-    A._offline_count["192.0.2.4"] = 1
+    A._offline_count["192.0.2.4"] = 2                    # two missed checks: still just a blip
     monkeypatch.setattr(A, "_probe_ip", lambda ip: True)
     monkeypatch.setattr(A.time, "sleep", lambda s: (_ for _ in ()).throw(SystemExit))
     with pytest.raises(SystemExit):
@@ -64,7 +64,21 @@ def test_one_missed_ping_does_not_show_offline(daytime, monkeypatch):
     assert A.ONLINE["192.0.2.5"] is True       # first miss: still shown online
     with pytest.raises(SystemExit):
         A._online_loop()
-    assert A.ONLINE["192.0.2.5"] is False      # second miss: offline
+    assert A.ONLINE["192.0.2.5"] is True       # second miss: still online (slow Wi-Fi happens)
+    with pytest.raises(SystemExit):
+        A._online_loop()
+    assert A.ONLINE["192.0.2.5"] is False      # third miss (~90 s): offline
+
+
+def test_a_bulb_that_ignores_ping_but_answers_status_is_online(app_module, monkeypatch):
+    A = app_module
+    monkeypatch.setattr(A, "_ping_works", lambda: True)
+    monkeypatch.setattr(A.subprocess if hasattr(A, "subprocess") else __import__("subprocess"), "run",
+                        lambda *a, **k: type("R", (), {"returncode": 1})())
+    monkeypatch.setattr(A, "_query_status", lambda ips, timeout=1.5: {ips[0]: {"on": True}})
+    assert A._probe_ip("192.0.2.9") is True
+    monkeypatch.setattr(A, "_query_status", lambda ips, timeout=1.5: {})
+    assert A._probe_ip("192.0.2.9") is False
 
 
 def test_hand_on_lights_go_off_after_the_set_time(daytime, client, sent, monkeypatch):

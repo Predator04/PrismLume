@@ -3,6 +3,8 @@
 What's new in each PrismLume release. The Windows app shows a banner when a new version is out, and **Update now** installs it.
 
 ## [Unreleased]
+### Fixed
+- Lights on weak or power-saving Wi-Fi could show ⚠ "not responding" for a moment while they were fine. PrismLume now waits longer for an answer, asks the bulb directly before counting a miss, and only shows a bulb offline after about 90 seconds of silence.
 
 ## [2.26.0] - 2026-12-01
 ### Added

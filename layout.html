@@ -1258,7 +1258,7 @@ function renderBulbs(){
     el.style.left = (b.x*100)+'%';
     el.style.top = (b.y*100)+'%';
     el.setAttribute('data-tip', (b.name || 'Bulb') + ' · ' + (b.ip || ''));
-    el.innerHTML = `<div class="glow"></div><div class="core"><span class="lbl">${esc(b.name)}</span></div><span class="ord">${order.indexOf(b)+1}</span><span class="warn" title="Offline — not responding on the network">⚠</span>`;
+    el.innerHTML = `<div class="glow"></div><div class="core"><span class="lbl">${esc(b.name)}</span></div><span class="ord">${order.indexOf(b)+1}</span><span class="warn" title="Offline — hasn't answered for over a minute. Check it has power and Wi-Fi.">⚠</span>`;
     el.dataset.id = b.id;
     setBulbColor(b, b.color);
     el.addEventListener('pointerdown', e => startDrag(e, b, el));
