@@ -1008,6 +1008,8 @@ def api_sequence_sync():
     if abs(shift) > 10:
         return jsonify(error="that's too far off to be the same song"), 400
     SEQ_NOW["start_at"] = start_at
+    if abs(shift) >= 0.02:
+        _log(f"song show: lights moved {shift * 1000:+.0f} ms to match the music")
     return jsonify(ok=True, shifted_ms=round(shift * 1000))
 
 
