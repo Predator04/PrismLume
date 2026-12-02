@@ -23,7 +23,7 @@ from flask import Flask, jsonify, request, session, render_template_string
 app = Flask(__name__)
 
 API_BASE = "https://developer-api.govee.com"
-VERSION = "2.30.0"
+VERSION = "2.31.0"
 BUILD_DATE = "2026-11-30"
 
 # config/data dir vs bundled resource dir (PyInstaller onefile + Docker friendly)
@@ -98,7 +98,7 @@ def _load_secret():
 
 
 app.secret_key = _load_secret()
-app.config["MAX_CONTENT_LENGTH"] = 16 * 1024 * 1024  # cap uploads / JSON bodies
+app.config["MAX_CONTENT_LENGTH"] = 48 * 1024 * 1024  # cap uploads / JSON bodies (a song for the Studio)
 
 
 # ---- crash-safe JSON storage ----
@@ -984,14 +984,23 @@ def api_sequence_play():
     """{name, start_at?}: start_at is when the song starts, in this server's clock (the page or
     phone plays the song itself and asks for the lights to start at the same moment)."""
     body = request.get_json(force=True) or {}
-    seq = _load_sequence(str(body.get("name", "")))
+    if isinstance(body.get("seq"), dict):          # the Studio previewing unsaved changes on the house
+        try:
+            seq = _clean_sequence(body["seq"])
+        except ValueError as e:
+            return jsonify(error=str(e)), 400
+        body.setdefault("name", "studio-preview")
+    else:
+        seq = _load_sequence(str(body.get("name", "")))
     if not seq:
         return jsonify(error="no song show by that name"), 404
     try:
         start_at = float(body.get("start_at", time.time() + 1.5))
     except (TypeError, ValueError):
         return jsonify(error="start_at must be a number"), 400
-    if not -5 < start_at - time.time() < 60:
+    # start_at may be in the past (the Studio playing from the middle of the song), but not by more
+    # than the song lasts, and at most a minute ahead
+    if not -(seq["duration"] + 5) < start_at - time.time() < 60:
         return jsonify(error="start_at must be within a minute of now"), 400
     ips = _ordered_ips()
     if not ips:
@@ -1002,6 +1011,172 @@ def api_sequence_play():
     _log(f"song show: {SEQ_NOW['title']} ({len(seq['notes'])} notes, {seq['duration']:.0f}s)")
     start_effect(ips, "sequence", [[255, 0, 0]], 400)
     return jsonify(ok=True, starts_in=round(start_at - time.time(), 2), title=SEQ_NOW["title"])
+
+
+# ---- Show Studio: edit a song show next to its waveform, make new ones from any song ----
+def _clean_sequence(d):
+    """Check a song show sent by the Studio and keep only what PrismLume uses."""
+    import math as _m
+
+    def num(v, lo, hi, name):
+        try:
+            v = float(v)
+        except (TypeError, ValueError):
+            raise ValueError(f"{name} must be a number")
+        if not _m.isfinite(v):
+            raise ValueError(f"{name} must be a number")
+        return max(lo, min(hi, v))
+
+    if not isinstance(d, dict):
+        raise ValueError("the show must be an object")
+    dur = num(d.get("duration"), 1, 3600, "duration")
+
+    def events(key, fields, limit=50000):
+        out = []
+        for e in (d.get(key) or [])[:limit]:
+            if isinstance(e, dict):
+                out.append({f: num(e.get(f, dflt), lo, hi, f"{key}.{f}") for f, (lo, hi, dflt) in fields.items()})
+        return sorted(out, key=lambda e: e["t"])
+
+    seq = {"version": 1, "duration": dur, "title": str(d.get("title") or "Song show")[:80],
+           "bpm": num(d.get("bpm", 0), 0, 400, "bpm"),
+           "notes": events("notes", {"t": (0, dur, 0), "midi": (0, 140, 60), "pos": (0, 1, 0.5), "v": (0, 1, 1)}),
+           "hits": events("hits", {"t": (0, dur, 0), "v": (0, 1, 1)}),
+           "bangs": events("bangs", {"t": (0, dur, 0), "v": (0, 1, 1)}, limit=5000)}
+    secs = []
+    for s_ in (d.get("sections") or [])[:200]:
+        if not isinstance(s_, dict):
+            continue
+        sec = {"t": num(s_.get("t"), 0, dur, "section start"), "end": num(s_.get("end", dur), 0, dur, "section end"),
+               "level": num(s_.get("level", 0.6), 0, 1, "section level")}
+        if s_.get("palette"):
+            pal = _clean_colors(s_["palette"])
+            if pal:
+                sec["palette"] = pal[:8]
+        secs.append(sec)
+    secs.sort(key=lambda x: x["t"])
+    if not secs or secs[0]["t"] > 0:
+        secs.insert(0, {"t": 0.0, "end": secs[0]["t"] if secs else dur, "level": 0.6})
+    seq["sections"] = secs
+    blocks = []
+    for b in (d.get("blocks") or [])[:2000]:
+        if isinstance(b, dict) and b.get("kind") in shows.BLOCK_KINDS:
+            t0, t1 = num(b.get("t"), 0, dur, "block start"), num(b.get("end"), 0, dur, "block end")
+            if t1 > t0:
+                blocks.append({"t": t0, "end": t1, "kind": b["kind"]})
+    seq["blocks"] = sorted(blocks, key=lambda b: b["t"])
+    if isinstance(d.get("loudness"), list):
+        seq["loudness"] = [num(v, 0, 1, "loudness") for v in d["loudness"][:20000]]
+        seq["loudness_step"] = num(d.get("loudness_step", 0.25), 0.05, 5, "loudness_step")
+    return seq
+
+
+def _seq_slug(title):
+    slug = re.sub(r"[^a-z0-9]+", "-", str(title).lower()).strip("-")[:60] or "song-show"
+    return slug if _SEQ_NAME.match(slug) else "song-show"
+
+
+@app.route("/api/sequence/<name>")
+def api_sequence_get(name):
+    seq = _load_sequence(name)
+    if not seq:
+        return jsonify(error="no song show by that name"), 404
+    seq.setdefault("blocks", [])
+    seq["name"] = name
+    seq["audio"] = os.path.exists(os.path.join(_seq_dir(), name + ".mp3"))
+    return jsonify(seq)
+
+
+@app.route("/api/sequence/<name>", methods=["PUT"])
+def api_sequence_save(name):
+    if not _SEQ_NAME.match(name or ""):
+        return jsonify(error="names are lowercase letters, numbers and dashes"), 400
+    try:
+        seq = _clean_sequence(request.get_json(force=True))
+    except ValueError as e:
+        return jsonify(error=str(e)), 400
+    os.makedirs(_seq_dir(), exist_ok=True)
+    _write_json(os.path.join(_seq_dir(), name + ".json"), seq)
+    _log(f"studio: saved {seq['title']} ({len(seq['bangs'])} bangs, {len(seq['blocks'])} effect blocks)")
+    return jsonify(saved=True, name=name)
+
+
+@app.route("/api/sequence/<name>", methods=["DELETE"])
+def api_sequence_delete(name):
+    if not _SEQ_NAME.match(name or ""):
+        return jsonify(error="no song show by that name"), 404
+    gone = 0
+    for ext in (".json", ".mp3", ".json.bak"):
+        try:
+            os.remove(os.path.join(_seq_dir(), name + ext))
+            gone += 1
+        except OSError:
+            pass
+    if not gone:
+        return jsonify(error="no song show by that name"), 404
+    _log(f"studio: deleted song show {name}")
+    return jsonify(deleted=True)
+
+
+@app.route("/api/sequence/<name>/audio", methods=["PUT"])
+def api_sequence_audio_save(name):
+    """The song file itself (MP3), so the dashboard and phone can play it."""
+    if not _SEQ_NAME.match(name or ""):
+        return jsonify(error="names are lowercase letters, numbers and dashes"), 400
+    data = request.get_data()
+    if len(data) < 1000 or not (data[:3] == b"ID3" or (data[0] == 0xFF and data[1] & 0xE0 == 0xE0)):
+        return jsonify(error="that isn't an MP3 file"), 400
+    os.makedirs(_seq_dir(), exist_ok=True)
+    with open(os.path.join(_seq_dir(), name + ".mp3"), "wb") as f:
+        f.write(data)
+    return jsonify(saved=True, bytes=len(data))
+
+
+@app.route("/api/sequence/analyse", methods=["POST"])
+def api_sequence_analyse():
+    """New show from a song: the browser decodes the MP3 and sends mono 16-bit samples at 22050 Hz;
+    PrismLume finds the notes, bangs and sections and saves a first draft to edit."""
+    import numpy as np
+    import songmap
+    title = (request.args.get("title") or "Song show").strip()[:80] or "Song show"
+    name = _seq_slug(request.args.get("name") or title)
+    raw = request.get_data()
+    if len(raw) < songmap.SR * 2 * 4:
+        return jsonify(error="the song is too short (under 4 seconds)"), 400
+    x = np.frombuffer(raw[: len(raw) // 2 * 2], dtype="<i2").astype(np.float32) / 32768.0
+    try:
+        seq = songmap.analyse(x)
+    except Exception as e:
+        return jsonify(error=f"couldn't read that song: {e}"), 400
+    seq["title"] = title
+    seq["blocks"] = []
+    os.makedirs(_seq_dir(), exist_ok=True)
+    _write_json(os.path.join(_seq_dir(), name + ".json"), _clean_sequence(seq))
+    _log(f"studio: new song show {title} ({len(seq['notes'])} notes, {len(seq['bangs'])} bangs, {seq['duration']:.0f}s)")
+    return jsonify(name=name, title=title, duration=seq["duration"], notes=len(seq["notes"]),
+                   bangs=len(seq["bangs"]), sections=len(seq["sections"]), bpm=seq["bpm"])
+
+
+@app.route("/api/sequence/render", methods=["POST"])
+def api_sequence_render():
+    """Every bulb's colour through the whole song (20 per second), for the Studio's preview and
+    lights strip, drawn by the same code that drives the real bulbs."""
+    import base64
+    body = request.get_json(force=True) or {}
+    try:
+        seq = _clean_sequence(body.get("seq"))
+    except ValueError as e:
+        return jsonify(error=str(e)), 400
+    ips = _ordered_ips()
+    pts = _bulb_positions(ips) if ips else [(k / 9, 0.5) for k in range(10)]
+    fps = 20
+    show = shows.SequenceShow(pts, seq)
+    buf = bytearray()
+    for k in range(int(seq["duration"] * fps) + 1):
+        for c in show.frame(k / fps):
+            buf += bytes(shows.clamp(c))
+    return jsonify(fps=fps, n=len(pts), pts=[[round(x, 4), round(y, 4)] for x, y in pts],
+                   frames=base64.b64encode(bytes(buf)).decode())
 
 
 @app.route("/api/sequence/sync", methods=["POST"])
@@ -2634,6 +2809,16 @@ def layout_page():
             return f.read()
     except Exception:
         return "<h1>layout.html missing</h1>"
+
+
+@app.route("/studio")
+def studio_page():
+    """Show Studio: edit song shows next to the song's waveform."""
+    try:
+        with open(_res("studio.html"), encoding="utf-8") as f:
+            return f.read()
+    except Exception:
+        return "<h1>studio.html missing</h1>"
 
 
 @app.route("/setup")

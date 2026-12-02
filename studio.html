@@ -1,0 +1,564 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PrismLume — Show Studio</title>
+<link rel="icon" href="assets/icon.png">
+<style>
+  :root{
+    color-scheme: dark;
+    --ink:#eef1fb; --ink-dim:#9aa4bf; --ink-faint:#6a7493;
+    --panel: rgba(18,22,40,0.85); --panel-2: rgba(28,32,55,0.7);
+    --stroke: rgba(255,255,255,0.09); --stroke-hi: rgba(255,255,255,0.2);
+    --a:#6b8cff; --b:#b86bff; --c:#2ad3b9; --danger:#ff6f8a;
+  }
+  *{ box-sizing:border-box; }
+  html,body{ height:100%; margin:0; }
+  body{ font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif; color:var(--ink);
+        background:#04060d; display:flex; flex-direction:column; overflow:hidden; letter-spacing:-0.01em; }
+  header{ display:flex; gap:8px; align-items:center; padding:10px 14px; border-bottom:1px solid var(--stroke);
+          background:var(--panel); flex-wrap:wrap; }
+  header h1{ font-size:17px; margin:0 10px 0 0; white-space:nowrap; }
+  button, select, label.btn{ font:inherit; font-size:13px; color:var(--ink); background:var(--panel-2);
+          border:1px solid var(--stroke-hi); border-radius:9px; padding:6px 11px; cursor:pointer; }
+  button:hover, label.btn:hover{ border-color:var(--a); }
+  button.primary{ background:linear-gradient(135deg,var(--a),var(--b)); border-color:transparent; font-weight:600; }
+  button.go{ background:var(--c); color:#061018; border-color:transparent; font-weight:700; }
+  button:disabled{ opacity:.45; cursor:default; }
+  .grow{ flex:1; }
+  .dim{ color:var(--ink-dim); font-size:12px; }
+  #transport{ display:flex; gap:8px; align-items:center; padding:8px 14px; border-bottom:1px solid var(--stroke); flex-wrap:wrap; }
+  #time{ font-variant-numeric:tabular-nums; min-width:110px; font-size:14px; }
+  #preview{ display:block; width:100%; height:150px; background:#05070f; border-bottom:1px solid var(--stroke); }
+  #tl{ display:block; width:100%; flex:1; min-height:200px; cursor:crosshair; background:#070a14; }
+  #panel{ border-top:1px solid var(--stroke); background:var(--panel); padding:10px 14px; min-height:96px;
+          display:flex; gap:14px; align-items:flex-start; flex-wrap:wrap; }
+  #panel h3{ margin:0 0 6px; font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--ink-dim); }
+  .sw{ display:inline-flex; gap:2px; padding:3px; border-radius:8px; border:1px solid var(--stroke-hi); cursor:pointer; margin:0 4px 4px 0; }
+  .sw.on{ border-color:var(--c); box-shadow:0 0 0 1px var(--c); }
+  .sw i{ width:14px; height:14px; border-radius:4px; display:block; }
+  .kind{ margin:0 4px 4px 0; }
+  .kind.on{ border-color:var(--c); box-shadow:0 0 0 1px var(--c); }
+  #status{ font-size:12px; color:var(--ink-dim); }
+  #busy{ position:fixed; inset:0; background:rgba(0,0,0,.6); display:none; align-items:center; justify-content:center; z-index:9; }
+  #busy div{ background:var(--panel); border:1px solid var(--stroke-hi); padding:18px 24px; border-radius:14px; font-size:15px; }
+  kbd{ background:#1b2140; border:1px solid var(--stroke-hi); border-radius:4px; padding:0 4px; font-size:11px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🎼 Show Studio</h1>
+  <select id="songSel" title="Song show to edit"><option value="">Pick a song show…</option></select>
+  <label class="btn" title="Pick an MP3: PrismLume finds its notes, bangs and sections and makes a first draft">
+    ＋ New show from a song<input id="newFile" type="file" accept=".mp3,audio/mpeg" hidden></label>
+  <button id="undoBtn" disabled title="Undo (Ctrl+Z)">↶ Undo</button>
+  <button id="saveBtn" class="primary" disabled title="Save (Ctrl+S)">💾 Save</button>
+  <span id="status"></span>
+  <span class="grow"></span>
+  <button id="delBtn" disabled title="Delete this song show">🗑 Delete</button>
+  <a href="/" style="color:var(--ink-dim);font-size:13px;text-decoration:none">← Dashboard</a>
+</header>
+<div id="transport">
+  <button id="playBtn" class="go" disabled>▶ Play</button>
+  <button id="backBtn" disabled title="Back to the start">⏮</button>
+  <span id="time">0:00.0 / 0:00</span>
+  <label class="dim"><input type="checkbox" id="houseChk"> 💡 also on the house</label>
+  <label class="dim">Zoom <input type="range" id="zoom" min="10" max="400" value="60"></label>
+  <label class="dim"><input type="checkbox" id="snapChk" checked> snap bangs to the music</label>
+  <span class="grow"></span>
+  <span class="dim"><kbd>Space</kbd> play · <kbd>B</kbd> bang at the playhead · <kbd>Del</kbd> remove · drag on Effects to add one · wheel scrolls, Ctrl+wheel zooms</span>
+</div>
+<canvas id="preview"></canvas>
+<canvas id="tl"></canvas>
+<div id="panel"><div class="dim">Pick a song show above, or make a new one from an MP3.</div></div>
+<div id="busy"><div id="busyText">Working…</div></div>
+
+<script>
+// ------------------------------------------------------------------ state
+const BLOCKS = {
+  notes:{label:'🎶 Notes', tip:'one bulb per note, by pitch (the default)'},
+  chase:{label:'➡ Chase', tip:'one bulb runs left to right on the beat'},
+  chase_back:{label:'⬅ Chase back', tip:'one bulb runs right to left'},
+  bounce:{label:'↔ Bounce', tip:'one bulb bounces end to end'},
+  solid:{label:'■ Solid', tip:'the whole house in the section colour'},
+  rainbow:{label:'🌈 Rainbow', tip:'a rainbow rolling across the house'},
+  pulse:{label:'💓 Pulse', tip:'the whole house flashes on every drum hit'},
+  sparkle:{label:'✨ Sparkle', tip:'every note lights a random bulb'},
+  blackout:{label:'⬛ Blackout', tip:'everything off, even bangs'},
+};
+const KIND_COLOR = {notes:'#3a4470', chase:'#2f7bff', chase_back:'#2f5bd0', bounce:'#5a5cff', solid:'#d04a8a',
+  rainbow:'#b8a000', pulse:'#e05555', sparkle:'#2ab8a0', blackout:'#222'};
+const PALETTES = [
+  ['Auto', null],
+  ['Candy cane', [[255,0,0],[0,255,40],[255,255,255]]],
+  ['Ice', [[0,90,255],[0,230,255],[220,240,255]]],
+  ['Fire', [[255,0,0],[255,160,0],[255,230,120]]],
+  ['Royal', [[140,0,255],[255,0,200],[255,200,0]]],
+  ['Holly', [[0,255,40],[255,255,255],[255,0,0]]],
+  ['Rainbow', [[255,0,0],[255,140,0],[255,255,0],[0,255,40],[0,200,255],[0,60,255],[180,0,255]]],
+  ['Neon', [[255,0,140],[140,0,255],[0,220,255],[0,255,120]]],
+  ['Gold', [[255,180,0],[255,230,140],[255,120,0]]],
+  ['Red', [[255,0,0]]], ['Green', [[0,255,40]]], ['Blue', [[0,60,255]]], ['White', [[255,255,255]]],
+];
+let name = '', seq = null, dirty = false, history = [];
+let frames = null, fps = 20, nB = 0, pts = [], rowOrder = [];
+let peaks = null, peakRate = 100;          // min/max per 1/100 s
+let zoom = 60, scrollX = 0;                // px per second, seconds at the left edge
+let sel = null;                            // {type:'bang'|'block'|'section', i}
+let drag = null;
+const audio = new Audio(); audio.preload = 'auto';
+let houseOn = false, serverOffset = 0;
+const $ = id => document.getElementById(id);
+const tl = $('tl'), pv = $('preview');
+const LANES = [
+  {key:'ruler', h:22, label:''}, {key:'wave', h:70, label:'Song'}, {key:'sections', h:34, label:'Sections'},
+  {key:'blocks', h:34, label:'Effects'}, {key:'bangs', h:30, label:'Bangs'}, {key:'lights', h:0, label:'Lights'},
+];
+const fmt = t => { t = Math.max(0, t); const m = Math.floor(t / 60); return m + ':' + (t % 60).toFixed(1).padStart(4, '0'); };
+const busy = (txt) => { $('busy').style.display = txt ? 'flex' : 'none'; if(txt) $('busyText').textContent = txt; };
+const status = (txt) => $('status').textContent = txt || '';
+
+// ------------------------------------------------------------------ loading
+async function loadList(select){
+  const list = await (await fetch('/api/sequences')).json();
+  const s = $('songSel');
+  s.innerHTML = '<option value="">Pick a song show…</option>';
+  list.forEach(x => { const o = document.createElement('option'); o.value = x.name;
+    o.textContent = `${x.title} (${Math.floor(x.duration/60)}:${String(Math.round(x.duration%60)).padStart(2,'0')})` + (x.audio ? '' : ' · no song file'); s.appendChild(o); });
+  if(select){ s.value = select; }
+}
+async function openShow(n){
+  if(dirty && !confirm('You have unsaved changes. Open another show anyway?')){ $('songSel').value = name; return; }
+  stopPlay();
+  busy('Loading…');
+  try{
+    const r = await fetch('/api/sequence/' + encodeURIComponent(n));
+    if(!r.ok) throw new Error((await r.json()).error || 'could not load');
+    seq = await r.json(); name = n; history = []; setDirty(false); sel = null;
+    scrollX = 0;
+    peaks = null; frames = null;
+    if(seq.audio){
+      audio.src = '/api/sequence/' + encodeURIComponent(n) + '/audio';
+      loadWave('/api/sequence/' + encodeURIComponent(n) + '/audio');
+    } else { audio.removeAttribute('src'); status('No song file for this show: lights only.'); }
+    ['playBtn','backBtn','delBtn'].forEach(id => $(id).disabled = false);
+    zoom = Math.max(10, Math.min(400, Math.round((tl.clientWidth - 90) / Math.min(seq.duration, 40))));
+    $('zoom').value = zoom;
+    await render();
+    showPanel();
+  }catch(e){ alert('Could not open the show: ' + e.message); }
+  busy('');
+}
+async function loadWave(url){
+  try{
+    const buf = await (await fetch(url)).arrayBuffer();
+    const ac = new (window.AudioContext || window.webkitAudioContext)();
+    const ab = await ac.decodeAudioData(buf);
+    ac.close();
+    const ch = ab.getChannelData(0), step = Math.floor(ab.sampleRate / peakRate);
+    peaks = new Float32Array(Math.ceil(ch.length / step) * 2);
+    for(let k = 0, j = 0; k < ch.length; k += step, j += 2){
+      let lo = 1, hi = -1; const end = Math.min(ch.length, k + step);
+      for(let i = k; i < end; i++){ const v = ch[i]; if(v < lo) lo = v; if(v > hi) hi = v; }
+      peaks[j] = lo; peaks[j+1] = hi;
+    }
+    draw();
+  }catch(e){ status('Could not draw the waveform: ' + e.message); }
+}
+
+// ------------------------------------------------------------------ new show from an MP3
+$('newFile').onchange = async (ev) => {
+  const f = ev.target.files[0]; ev.target.value = '';
+  if(!f) return;
+  if(dirty && !confirm('You have unsaved changes. Start a new show anyway?')) return;
+  const title = prompt('Name for this song show:', f.name.replace(/\.[^.]+$/, '').replace(/^\d+\s*-\s*/, ''));
+  if(!title) return;
+  busy('Reading the song…');
+  try{
+    const bytes = await f.arrayBuffer();
+    const ac = new (window.AudioContext || window.webkitAudioContext)();
+    const ab = await ac.decodeAudioData(bytes.slice(0));
+    ac.close();
+    busy('Getting it ready…');
+    const SR = 22050, off = new OfflineAudioContext(1, Math.ceil(ab.duration * SR), SR);
+    const src = off.createBufferSource(); src.buffer = ab; src.connect(off.destination); src.start();
+    const mono = (await off.startRendering()).getChannelData(0);
+    const pcm = new Int16Array(mono.length);
+    for(let i = 0; i < mono.length; i++){ const v = Math.max(-1, Math.min(1, mono[i])); pcm[i] = v * 32767; }
+    busy('Finding the notes, bangs and sections… (about 10 seconds)');
+    const r = await fetch('/api/sequence/analyse?title=' + encodeURIComponent(title), {method:'POST',
+      headers:{'Content-Type':'application/octet-stream'}, body: pcm.buffer});
+    const d = await r.json();
+    if(!r.ok) throw new Error(d.error || 'analysis failed');
+    busy('Saving the song file…');
+    const up = await fetch('/api/sequence/' + d.name + '/audio', {method:'PUT', headers:{'Content-Type':'audio/mpeg'}, body: bytes});
+    if(!up.ok) throw new Error((await up.json()).error || 'could not save the song');
+    busy('');
+    await loadList(d.name);
+    dirty = false;
+    await openShow(d.name);
+    status(`Made "${d.title}": ${d.notes} notes, ${d.bangs} bangs, ${d.sections} sections, ~${Math.round(d.bpm)} BPM. Edit away, then Save.`);
+  }catch(e){ busy(''); alert('Could not make a show from that song: ' + e.message); }
+};
+
+// ------------------------------------------------------------------ editing
+function snapshot(){ history.push(JSON.stringify(seq)); if(history.length > 80) history.shift(); $('undoBtn').disabled = false; }
+function setDirty(v){ dirty = v; $('saveBtn').disabled = !v; document.title = (v ? '● ' : '') + 'PrismLume — Show Studio'; }
+let renderTimer = null;
+function changed(){ setDirty(true); clearTimeout(renderTimer); renderTimer = setTimeout(async () => { await render(); if(houseOn && !audio.paused) sendToHouse(); }, 250); draw(); showPanel(); }
+function undo(){
+  if(!history.length) return;
+  seq = JSON.parse(history.pop()); sel = null; $('undoBtn').disabled = !history.length; changed();
+}
+async function save(){
+  if(!seq) return;
+  const r = await fetch('/api/sequence/' + encodeURIComponent(name), {method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify(seq)});
+  const d = await r.json();
+  if(!r.ok){ alert('Could not save: ' + (d.error || r.status)); return; }
+  setDirty(false); status('Saved ✓  It plays from the dashboard and the phone app now.');
+}
+async function render(){
+  if(!seq) return;
+  const r = await fetch('/api/sequence/render', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({seq})});
+  const d = await r.json();
+  if(!r.ok){ status('Preview: ' + (d.error || r.status)); return; }
+  fps = d.fps; nB = d.n; pts = d.pts;
+  const bin = atob(d.frames); frames = new Uint8Array(bin.length);
+  for(let i = 0; i < bin.length; i++) frames[i] = bin.charCodeAt(i);
+  rowOrder = pts.map((p, i) => i).sort((a, b) => pts[b][0] - pts[a][0] || pts[a][1] - pts[b][1]);   // right-most bulb on top
+  draw(); drawPreview(curT());
+}
+function nearestMusic(t){
+  // snap to the closest drum hit, bang or note within 90 ms
+  let best = t, bd = 0.09;
+  for(const list of [seq.hits || [], seq.bangs || [], seq.notes || []])
+    for(const e of list){ const d = Math.abs(e.t - t); if(d < bd){ bd = d; best = e.t; } }
+  return best;
+}
+function addBang(t){
+  if(!seq) return;
+  if($('snapChk').checked) t = nearestMusic(t);
+  if(seq.bangs.some(b => Math.abs(b.t - t) < 0.06)) return;
+  snapshot(); seq.bangs.push({t:+t.toFixed(3), v:1}); seq.bangs.sort((a, b) => a.t - b.t);
+  sel = {type:'bang', i: seq.bangs.findIndex(b => b.t === +t.toFixed(3))}; changed();
+}
+function removeSel(){
+  if(!sel || !seq) return;
+  snapshot();
+  if(sel.type === 'bang') seq.bangs.splice(sel.i, 1);
+  else if(sel.type === 'block') seq.blocks.splice(sel.i, 1);
+  else if(sel.type === 'section'){ if(sel.i === 0) { history.pop(); return; }
+    seq.sections[sel.i - 1].end = seq.sections[sel.i].end; seq.sections.splice(sel.i, 1); }
+  sel = null; changed();
+}
+function splitSection(t){
+  const i = sectionAt(t); const s = seq.sections[i];
+  if(t - s.t < 1 || s.end - t < 1) { status('Too close to a section edge to split here.'); return; }
+  snapshot();
+  seq.sections.splice(i + 1, 0, {t:+t.toFixed(2), end:s.end, level:s.level, ...(s.palette ? {palette:s.palette} : {})});
+  s.end = +t.toFixed(2); sel = {type:'section', i:i + 1}; changed();
+}
+function sectionAt(t){ let k = 0; seq.sections.forEach((s, i) => { if(s.t <= t) k = i; }); return k; }
+
+// ------------------------------------------------------------------ timeline drawing
+function laneY(key){ let y = 0; for(const l of LANES){ if(l.key === key) return y; y += l.h || lightsH(); } return y; }
+function lightsH(){ return Math.max(60, tl.clientHeight - LANES.reduce((a, l) => a + (l.h || 0), 0)); }
+const LABEL_W = 70;
+const tx = t => LABEL_W + (t - scrollX) * zoom;
+const xt = x => scrollX + (x - LABEL_W) / zoom;
+function draw(){
+  const W = tl.clientWidth, H = tl.clientHeight, dpr = window.devicePixelRatio || 1;
+  if(tl.width !== W * dpr || tl.height !== H * dpr){ tl.width = W * dpr; tl.height = H * dpr; }
+  const g = tl.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.fillStyle = '#070a14'; g.fillRect(0, 0, W, H);
+  if(!seq){ return; }
+  const t0 = scrollX, t1 = xt(W);
+  // ruler
+  let y = 0;
+  g.fillStyle = '#0c1020'; g.fillRect(0, 0, W, 22);
+  const stepS = zoom > 120 ? 1 : zoom > 40 ? 5 : zoom > 15 ? 10 : 30;
+  g.fillStyle = '#9aa4bf'; g.font = '11px sans-serif';
+  for(let s = Math.ceil(t0 / stepS) * stepS; s < t1; s += stepS){ const x = tx(s); g.fillRect(x, 14, 1, 8); g.fillText(fmt(s).replace(/\.\d$/, ''), x + 3, 12); }
+  if(seq.bpm && zoom > 60){ const beat = 60 / seq.bpm; g.fillStyle = 'rgba(255,255,255,.12)';
+    for(let b = Math.ceil(t0 / beat) * beat; b < t1; b += beat) g.fillRect(tx(b), 18, 1, 4); }
+  y += 22;
+  // waveform
+  const wh = 70; g.fillStyle = '#0a0e1c'; g.fillRect(0, y, W, wh);
+  if(peaks){ g.fillStyle = '#4b6bd8'; const mid = y + wh / 2;
+    for(let x = LABEL_W; x < W; x++){ const a = Math.floor(xt(x) * peakRate), b = Math.max(a + 1, Math.floor(xt(x + 1) * peakRate));
+      let lo = 0, hi = 0; for(let k = a; k < b && k * 2 + 1 < peaks.length; k++){ if(k < 0) continue; lo = Math.min(lo, peaks[k*2]); hi = Math.max(hi, peaks[k*2+1]); }
+      g.fillRect(x, mid - hi * wh / 2, 1, Math.max(1, (hi - lo) * wh / 2)); } }
+  else { g.fillStyle = '#6a7493'; g.fillText(seq.audio ? 'drawing the waveform…' : 'no song file', LABEL_W + 8, y + 38); }
+  y += wh;
+  // sections
+  const sh = 34;
+  seq.sections.forEach((s, i) => {
+    const x0 = Math.max(LABEL_W, tx(s.t)), x1 = Math.min(W, tx(s.end)); if(x1 < LABEL_W || x0 > W) return;
+    const pal = s.palette || PALETTES[1 + (i % 5)][1];
+    const sw = (x1 - x0) / pal.length;
+    pal.forEach((c, k) => { g.fillStyle = `rgba(${c[0]},${c[1]},${c[2]},.55)`; g.fillRect(x0 + k * sw, y + 3, sw, sh - 6); });
+    g.strokeStyle = (sel && sel.type === 'section' && sel.i === i) ? '#2ad3b9' : 'rgba(255,255,255,.35)';
+    g.lineWidth = (sel && sel.type === 'section' && sel.i === i) ? 2 : 1; g.strokeRect(x0 + .5, y + 3.5, x1 - x0 - 1, sh - 7);
+    g.fillStyle = '#fff'; g.fillText((s.palette ? '' : 'auto · ') + 'part ' + (i + 1), x0 + 5, y + 21);
+  });
+  y += sh;
+  // effect blocks
+  const bh = 34; g.fillStyle = '#0a0e1c'; g.fillRect(0, y, W, bh);
+  seq.blocks.forEach((b, i) => {
+    const x0 = tx(b.t), x1 = tx(b.end); if(x1 < LABEL_W || x0 > W) return;
+    g.fillStyle = KIND_COLOR[b.kind] || '#555'; g.fillRect(x0, y + 4, x1 - x0, bh - 8);
+    const on = sel && sel.type === 'block' && sel.i === i;
+    g.strokeStyle = on ? '#2ad3b9' : 'rgba(255,255,255,.4)'; g.lineWidth = on ? 2 : 1; g.strokeRect(x0 + .5, y + 4.5, x1 - x0 - 1, bh - 9);
+    g.fillStyle = '#fff'; g.save(); g.beginPath(); g.rect(x0, y, x1 - x0, bh); g.clip(); g.fillText(BLOCKS[b.kind].label, x0 + 5, y + 21); g.restore();
+  });
+  if(drag && drag.kind === 'newblock'){ const a = tx(Math.min(drag.t0, drag.t1)), b = tx(Math.max(drag.t0, drag.t1));
+    g.fillStyle = 'rgba(42,211,185,.35)'; g.fillRect(a, y + 4, b - a, bh - 8); }
+  if(!seq.blocks.length){ g.fillStyle = '#6a7493'; g.fillText('drag here to add an effect (chase, rainbow, solid, pulse, blackout…)', LABEL_W + 8, y + 21); }
+  y += bh;
+  // bangs
+  const gh = 30;
+  seq.bangs.forEach((b, i) => { const x = tx(b.t); if(x < LABEL_W - 4 || x > W + 4) return;
+    const on = sel && sel.type === 'bang' && sel.i === i;
+    g.fillStyle = on ? '#2ad3b9' : '#fff'; g.fillRect(x - (on ? 2 : 1), y + 3, on ? 4 : 2, gh - 6); });
+  if(!seq.bangs.length){ g.fillStyle = '#6a7493'; g.fillText('click to add a bang (or press B while it plays)', LABEL_W + 8, y + 19); }
+  y += gh;
+  // lights strip: what every bulb does (the right-most bulb on top)
+  const lh = lightsH();
+  if(frames && nB){
+    const cols = Math.max(1, W - LABEL_W), img = g.createImageData(cols, nB), data = img.data;
+    for(let x = 0; x < cols; x++){
+      const k = Math.floor(xt(x + LABEL_W) * fps);
+      if(k < 0 || (k + 1) * nB * 3 > frames.length) continue;
+      for(let r = 0; r < nB; r++){ const b = rowOrder[r], src = (k * nB + b) * 3, dst = (r * cols + x) * 4;
+        data[dst] = frames[src]; data[dst+1] = frames[src+1]; data[dst+2] = frames[src+2]; data[dst+3] = 255; }
+    }
+    const oc = new OffscreenCanvas(cols, nB); oc.getContext('2d').putImageData(img, 0, 0);
+    g.imageSmoothingEnabled = false; g.drawImage(oc, LABEL_W, y, cols, lh);
+  }
+  // lane labels
+  let ly = 0;
+  for(const l of LANES){ const h = l.h || lh; if(l.label){ g.fillStyle = '#0c1020'; g.fillRect(0, ly, LABEL_W, h);
+    g.fillStyle = '#9aa4bf'; g.fillText(l.label, 8, ly + Math.min(h, 34) / 2 + 4); }
+    g.fillStyle = 'rgba(255,255,255,.06)'; g.fillRect(0, ly + h - 1, W, 1); ly += h; }
+  // playhead
+  const px = tx(curT());
+  if(px >= LABEL_W && px <= W){ g.fillStyle = '#ff5a7a'; g.fillRect(px - 1, 0, 2, H); }
+}
+function drawPreview(t){
+  const W = pv.clientWidth, H = pv.clientHeight, dpr = window.devicePixelRatio || 1;
+  if(pv.width !== W * dpr || pv.height !== H * dpr){ pv.width = W * dpr; pv.height = H * dpr; }
+  const g = pv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.fillStyle = '#05070f'; g.fillRect(0, 0, W, H);
+  if(!frames || !nB) return;
+  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+  const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+  const sx = Math.max(maxX - minX, 1e-3), sy = Math.max(maxY - minY, 1e-3), pad = 30;
+  const s = Math.min((W - 2 * pad) / sx, sy < 0.01 ? 1e9 : (H - 2 * pad) / sy);
+  const ox = pad + (W - 2 * pad - sx * s) / 2, oy = pad + (H - 2 * pad - sy * s) / 2;
+  const r = Math.min(16, (W - 2 * pad) / nB * 0.42);
+  const k = Math.max(0, Math.min(Math.floor(t * fps), frames.length / nB / 3 - 1));
+  pts.forEach((p, i) => {
+    const x = ox + (p[0] - minX) * s, y = sy < 0.01 ? H / 2 : oy + (p[1] - minY) * s;
+    const c = frames.subarray((k * nB + i) * 3, (k * nB + i) * 3 + 3);
+    const lit = Math.max(c[0], c[1], c[2]) > 8;
+    if(lit){ const gr = g.createRadialGradient(x, y, 0, x, y, r * 2.8);
+      gr.addColorStop(0, `rgba(${c[0]},${c[1]},${c[2]},.6)`); gr.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = gr; g.fillRect(x - r * 3, y - r * 3, r * 6, r * 6); }
+    g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fillStyle = lit ? `rgb(${c[0]},${c[1]},${c[2]})` : '#1a2040'; g.fill();
+  });
+}
+
+// ------------------------------------------------------------------ the selection panel
+function showPanel(){
+  const p = $('panel');
+  if(!seq){ p.innerHTML = '<div class="dim">Pick a song show above, or make a new one from an MP3.</div>'; return; }
+  const t = curT(), si = sectionAt(t);
+  let html = `<div><h3>At ${fmt(t)}</h3>
+    <button id="pBang">💥 Add a bang here</button> <button id="pSplit">✂ New section here</button></div>`;
+  if(sel && sel.type === 'section'){
+    const s = seq.sections[sel.i];
+    html += `<div><h3>Part ${sel.i + 1} · ${fmt(s.t)}–${fmt(s.end)} · colours</h3>` +
+      PALETTES.map(([n, pal], k) => `<span class="sw ${JSON.stringify(s.palette || null) === JSON.stringify(pal) ? 'on' : ''}" data-pal="${k}" title="${n}">` +
+        (pal ? pal.map(c => `<i style="background:rgb(${c})"></i>`).join('') : '<b style="font-size:11px;padding:0 4px">Auto</b>') + '</span>').join('') +
+      (sel.i > 0 ? `<div style="margin-top:4px"><button id="pMerge">Merge with the part before</button></div>` : '') + '</div>';
+  } else if(sel && sel.type === 'block'){
+    const b = seq.blocks[sel.i];
+    html += `<div><h3>Effect · ${fmt(b.t)}–${fmt(b.end)}</h3>` +
+      Object.entries(BLOCKS).map(([k, v]) => `<button class="kind ${b.kind === k ? 'on' : ''}" data-kind="${k}" title="${v.tip}">${v.label}</button>`).join('') +
+      `<div style="margin-top:4px"><button id="pDel">🗑 Remove this effect</button></div></div>`;
+  } else if(sel && sel.type === 'bang'){
+    html += `<div><h3>Bang at ${fmt(seq.bangs[sel.i].t)}</h3><button id="pDel">🗑 Remove this bang</button>
+      <span class="dim"> or drag it left/right</span></div>`;
+  } else {
+    html += `<div class="dim" style="max-width:520px"><h3>How to</h3>
+      Click a <b>section</b> to change its colours · drag on <b>Effects</b> to add a chase, rainbow, solid, pulse or blackout ·
+      click <b>Bangs</b> to add one (whole house white), or press <kbd>B</kbd> on the beat while it plays ·
+      click a bang or effect to select it, <kbd>Del</kbd> removes it · the <b>Lights</b> strip shows exactly what every bulb does.
+      <br>${seq.notes.length} notes · ${seq.bangs.length} bangs · ${seq.blocks.length} effects · ${seq.sections.length} sections${seq.bpm ? ' · ~' + Math.round(seq.bpm) + ' BPM' : ''}</div>`;
+  }
+  p.innerHTML = html;
+  $('pBang').onclick = () => addBang(curT());
+  $('pSplit').onclick = () => splitSection(curT());
+  p.querySelectorAll('[data-pal]').forEach(el => el.onclick = () => { snapshot();
+    const pal = PALETTES[+el.dataset.pal][1]; const s = seq.sections[sel.i];
+    if(pal) s.palette = pal; else delete s.palette; changed(); });
+  p.querySelectorAll('[data-kind]').forEach(el => el.onclick = () => { snapshot(); seq.blocks[sel.i].kind = el.dataset.kind; changed(); });
+  if($('pDel')) $('pDel').onclick = removeSel;
+  if($('pMerge')) $('pMerge').onclick = removeSel;
+}
+
+// ------------------------------------------------------------------ mouse
+function laneAt(y){ let top = 0; for(const l of LANES){ const h = l.h || lightsH(); if(y < top + h) return l.key; top += h; } return 'lights'; }
+tl.addEventListener('mousedown', (ev) => {
+  if(!seq) return;
+  const r = tl.getBoundingClientRect(), x = ev.clientX - r.left, y = ev.clientY - r.top;
+  if(x < LABEL_W) return;
+  const t = Math.max(0, Math.min(seq.duration, xt(x))), lane = laneAt(y), near = 5 / zoom;
+  if(lane === 'ruler' || lane === 'wave' || lane === 'lights'){ seek(t); drag = {kind:'seek'}; return; }
+  if(lane === 'bangs'){
+    const i = seq.bangs.findIndex(b => Math.abs(b.t - t) < near * 1.4);
+    if(i >= 0){ sel = {type:'bang', i}; snapshot(); drag = {kind:'bang', i, moved:false}; }
+    else addBang(t);
+    draw(); showPanel(); return;
+  }
+  if(lane === 'sections'){
+    const edge = seq.sections.findIndex((s, i) => i > 0 && Math.abs(s.t - t) < near);
+    if(edge > 0){ snapshot(); drag = {kind:'secedge', i:edge, moved:false}; sel = {type:'section', i:edge}; }
+    else sel = {type:'section', i: sectionAt(t)};
+    draw(); showPanel(); return;
+  }
+  if(lane === 'blocks'){
+    const i = seq.blocks.findIndex(b => t >= b.t - near && t <= b.end + near);
+    if(i >= 0){
+      const b = seq.blocks[i]; sel = {type:'block', i}; snapshot();
+      const part = Math.abs(t - b.t) < near ? 'start' : Math.abs(t - b.end) < near ? 'end' : 'move';
+      drag = {kind:'block', i, part, grab:t - b.t, len:b.end - b.t, moved:false};
+    } else drag = {kind:'newblock', t0:t, t1:t};
+    draw(); showPanel();
+  }
+});
+window.addEventListener('mousemove', (ev) => {
+  if(!drag || !seq) return;
+  const r = tl.getBoundingClientRect(), t = Math.max(0, Math.min(seq.duration, xt(ev.clientX - r.left)));
+  if(drag.kind === 'seek') seek(t);
+  else if(drag.kind === 'bang'){ seq.bangs[drag.i].t = +t.toFixed(3); drag.moved = true; draw(); }
+  else if(drag.kind === 'secedge'){ const s = seq.sections, i = drag.i;
+    const lo = s[i - 1].t + 0.5, hi = s[i].end - 0.5; const v = +Math.max(lo, Math.min(hi, t)).toFixed(2);
+    s[i].t = v; s[i - 1].end = v; drag.moved = true; draw(); }
+  else if(drag.kind === 'block'){ const b = seq.blocks[drag.i];
+    if(drag.part === 'move'){ b.t = +Math.max(0, Math.min(seq.duration - drag.len, t - drag.grab)).toFixed(2); b.end = +(b.t + drag.len).toFixed(2); }
+    else if(drag.part === 'start') b.t = +Math.min(t, b.end - 0.2).toFixed(2);
+    else b.end = +Math.max(t, b.t + 0.2).toFixed(2);
+    drag.moved = true; draw(); }
+  else if(drag.kind === 'newblock'){ drag.t1 = t; draw(); }
+});
+window.addEventListener('mouseup', () => {
+  if(!drag || !seq){ drag = null; return; }
+  const d = drag; drag = null;
+  if(d.kind === 'bang'){ if(d.moved){ seq.bangs.sort((a, b) => a.t - b.t); sel = null; changed(); } else history.pop(); }
+  else if(d.kind === 'secedge' || d.kind === 'block'){ if(d.moved) changed(); else history.pop(); }
+  else if(d.kind === 'newblock'){
+    const a = Math.min(d.t0, d.t1), b = Math.max(d.t0, d.t1);
+    if(b - a >= 0.3){ snapshot(); seq.blocks.push({t:+a.toFixed(2), end:+b.toFixed(2), kind:'chase'});
+      seq.blocks.sort((x, y) => x.t - y.t); sel = {type:'block', i: seq.blocks.findIndex(x => x.t === +a.toFixed(2))}; changed(); }
+    else draw();
+  }
+});
+tl.addEventListener('wheel', (ev) => {
+  if(!seq) return; ev.preventDefault();
+  if(ev.ctrlKey){ const r = tl.getBoundingClientRect(), at = xt(ev.clientX - r.left);
+    zoom = Math.max(10, Math.min(400, zoom * (ev.deltaY < 0 ? 1.15 : 1 / 1.15))); $('zoom').value = zoom;
+    scrollX = Math.max(0, at - (ev.clientX - r.left - LABEL_W) / zoom); }
+  else scrollX = Math.max(0, Math.min(seq.duration - 2, scrollX + (ev.deltaY + ev.deltaX) / zoom));
+  draw();
+}, {passive:false});
+$('zoom').oninput = (e) => { const mid = xt((tl.clientWidth + LABEL_W) / 2); zoom = +e.target.value;
+  scrollX = Math.max(0, mid - (tl.clientWidth - LABEL_W) / 2 / zoom); draw(); };
+
+// ------------------------------------------------------------------ playback (and the real lights)
+let fakeT = 0, fakeStart = 0;          // no song file: play the lights on a clock
+function curT(){ if(!seq) return 0; if(audio.src && audio.readyState) return audio.currentTime;
+  return playingNoAudio ? Math.min(seq.duration, fakeT + (performance.now() - fakeStart) / 1000) : fakeT; }
+let playingNoAudio = false;
+function seek(t){ if(audio.src && audio.readyState) audio.currentTime = t; else fakeT = t;
+  if(!isPlaying()) { drawPreview(t); } else if(houseOn) sendToHouse(); draw(); showPanelSoon(); }
+let panelTimer = null; function showPanelSoon(){ clearTimeout(panelTimer); panelTimer = setTimeout(showPanel, 120); }
+const isPlaying = () => (audio.src && !audio.paused) || playingNoAudio;
+async function clockOffset(){
+  let best = 1e9, off = 0;
+  for(let i = 0; i < 4; i++){ const a = Date.now(); const p = await (await fetch('/ping', {cache:'no-store'})).json(); const b = Date.now();
+    if(b - a < best){ best = b - a; off = p.time * 1000 - (a + b) / 2; } }
+  return off;
+}
+async function sendToHouse(){
+  // the lights run the edited show from where the song is now
+  const startAt = (Date.now() + serverOffset) / 1000 - curT();
+  await fetch('/api/sequence/play', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({seq: {...seq, title: seq.title + ' (studio)'}, start_at: startAt})});
+}
+async function play(){
+  if(!seq) return;
+  houseOn = $('houseChk').checked;
+  if(houseOn){ serverOffset = await clockOffset(); }
+  if(audio.src){ await audio.play().catch(e => alert('The browser blocked the sound: click the page, then Play again.')); }
+  else { playingNoAudio = true; fakeStart = performance.now(); }
+  if(houseOn) sendToHouse();
+  $('playBtn').textContent = '⏸ Pause';
+  loop();
+}
+function stopPlay(){
+  if(audio.src) audio.pause();
+  if(playingNoAudio){ fakeT = curT(); playingNoAudio = false; }
+  if(houseOn){ fetch('/api/music/song/stop', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'}); houseOn = false; }
+  $('playBtn').textContent = '▶ Play'; draw(); showPanel();
+}
+function loop(){
+  if(!isPlaying()){ return; }
+  const t = curT();
+  if(t >= seq.duration){ stopPlay(); return; }
+  drawPreview(t);
+  const W = tl.clientWidth; if(tx(t) > W - 40 || tx(t) < LABEL_W) scrollX = Math.max(0, t - 2);
+  draw();
+  $('time').textContent = fmt(t) + ' / ' + fmt(seq.duration).replace(/\.\d$/, '');
+  requestAnimationFrame(loop);
+}
+audio.onended = stopPlay;
+$('playBtn').onclick = () => isPlaying() ? stopPlay() : play();
+$('backBtn').onclick = () => { seek(0); scrollX = 0; draw(); };
+$('saveBtn').onclick = save;
+$('undoBtn').onclick = undo;
+$('delBtn').onclick = async () => {
+  if(!name || !confirm(`Delete the song show "${seq.title}" and its song file from PrismLume? This can't be undone.`)) return;
+  await fetch('/api/sequence/' + encodeURIComponent(name), {method:'DELETE'});
+  dirty = false; seq = null; name = ''; stopPlay(); audio.removeAttribute('src'); frames = null;
+  await loadList(); draw(); drawPreview(0); showPanel(); status('Deleted.');
+};
+$('songSel').onchange = (e) => { if(e.target.value) openShow(e.target.value); };
+window.addEventListener('keydown', (ev) => {
+  if(ev.target.tagName === 'INPUT' && ev.target.type !== 'checkbox' && ev.target.type !== 'range') return;
+  if(ev.target.tagName === 'SELECT') return;
+  if(ev.key === ' '){ ev.preventDefault(); isPlaying() ? stopPlay() : play(); }
+  else if(ev.key === 'b' || ev.key === 'B'){ addBang(Math.max(0, curT() - (isPlaying() ? 0.06 : 0))); }   // tap reaction time
+  else if(ev.key === 'Delete' || ev.key === 'Backspace'){ ev.preventDefault(); removeSel(); }
+  else if((ev.ctrlKey || ev.metaKey) && ev.key === 'z'){ ev.preventDefault(); undo(); }
+  else if((ev.ctrlKey || ev.metaKey) && ev.key === 's'){ ev.preventDefault(); save(); }
+  else if(ev.key === 'ArrowRight'){ seek(Math.min(seq ? seq.duration : 0, curT() + (ev.shiftKey ? 5 : 1))); }
+  else if(ev.key === 'ArrowLeft'){ seek(Math.max(0, curT() - (ev.shiftKey ? 5 : 1))); }
+  else if(ev.key === 'Escape'){ sel = null; draw(); showPanel(); }
+});
+window.addEventListener('beforeunload', (e) => { if(dirty){ e.preventDefault(); e.returnValue = ''; } });
+window.addEventListener('resize', () => { draw(); drawPreview(curT()); });
+audio.addEventListener('timeupdate', () => { if(!isPlaying() && seq) $('time').textContent = fmt(curT()) + ' / ' + fmt(seq.duration).replace(/\.\d$/, ''); });
+
+(async () => {
+  await loadList();
+  const want = new URLSearchParams(location.search).get('show');
+  const opts = [...$('songSel').options].map(o => o.value).filter(Boolean);
+  if(want && opts.includes(want)){ $('songSel').value = want; openShow(want); }
+  else if(opts.length === 1){ $('songSel').value = opts[0]; openShow(opts[0]); }
+  draw(); drawPreview(0);
+})();
+</script>
+</body>
+</html>
