@@ -276,8 +276,39 @@ fun SongScreen(prefs: Prefs) {
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { picked ->
         if (picked != null) sp.pick(ctx, picked)
     }
+    var pcShows by remember { mutableStateOf(listOf<JSONObject>()) }
+    LaunchedEffect(prefs.server) {
+        pcShows = runCatching { Api(prefs.server).getArray("/api/sequences").objects() }.getOrDefault(emptyList())
+            .filter { it.optBoolean("audio") }
+    }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        if (pcShows.isNotEmpty()) Section("Song shows on your PC") {
+            Text("Made note by note for the song. The song plays from this phone, streamed from PrismLume.",
+                color = Dim, fontSize = 13.sp)
+            for (s in pcShows) {
+                val name = s.getString("name")
+                val active = sp.showName == name && (sp.playing || sp.syncing)
+                Spacer(Modifier.height(10.dp))
+                Text("🎻 ${s.optString("title")}", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Text("${fmtLeft(s.optDouble("duration"))} · ${s.optInt("notes")} notes · ~${s.optDouble("bpm").toInt()} BPM",
+                    color = Dim)
+                Spacer(Modifier.height(6.dp))
+                if (!active) {
+                    Button(onClick = { sp.playShow(ctx, prefs, name, s.optString("title"), s.optDouble("duration")) },
+                        enabled = !sp.syncing, shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2AD3B9))) {
+                        Text("▶ Play with lights", color = Color(0xFF071018), fontWeight = FontWeight.Bold)
+                    }
+                } else {
+                    LinearProgressIndicator(progress = { sp.played }, modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(onClick = { sp.stop(ctx) }) { Text("⏹ Stop") }
+                }
+            }
+            if (sp.showName.isNotEmpty() && sp.message.isNotEmpty())
+                Text(sp.message, color = Dim, modifier = Modifier.padding(top = 8.dp))
+        }
         Section("Play a song with the lights") {
             Text("Pick a song on this phone. PrismLume works out its beats, then the phone plays it out loud " +
                 "while the lights hit every beat. It keeps playing if you switch tabs or turn the screen off.",
@@ -306,7 +337,8 @@ fun SongScreen(prefs: Prefs) {
                     OutlinedButton(onClick = { sp.stop(ctx) }) { Text("⏹ Stop") }
                 }
             }
-            if (sp.message.isNotEmpty()) Text(sp.message, color = Dim, modifier = Modifier.padding(top = 8.dp))
+            if (sp.showName.isEmpty() && sp.message.isNotEmpty())
+                Text(sp.message, color = Dim, modifier = Modifier.padding(top = 8.dp))
         }
         Section("Sync") {
             Text("Lights a little early? A Bluetooth speaker or FM radio adds delay — slide right until " +

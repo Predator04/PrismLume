@@ -47,6 +47,15 @@ class ApiException(msg: String) : Exception(msg)
 
 /** Tiny HTTP client for PrismLume's JSON API (keeps the PIN login cookie). */
 class Api(private val base: String) {
+    companion object {
+        /** The PIN login cookie as a header, for requests made outside this client (the song stream). */
+        fun cookieHeaders(base: String): Map<String, String> {
+            val store = (CookieHandler.getDefault() as? CookieManager)?.cookieStore ?: return emptyMap()
+            val cookies = runCatching { store.get(java.net.URI(base)) }.getOrDefault(emptyList())
+            return if (cookies.isEmpty()) emptyMap() else mapOf("Cookie" to cookies.joinToString("; ") { "${it.name}=${it.value}" })
+        }
+    }
+
     init {
         if (CookieHandler.getDefault() == null) CookieHandler.setDefault(CookieManager())
     }

@@ -993,6 +993,24 @@ def api_sequence_play():
     return jsonify(ok=True, starts_in=round(start_at - time.time(), 2), title=SEQ_NOW["title"])
 
 
+@app.route("/api/sequence/sync", methods=["POST"])
+def api_sequence_sync():
+    """{start_at}: the player measured where the song really is (a stream can start late), so
+    line the running lights up with it. Small corrections only."""
+    body = request.get_json(force=True) or {}
+    try:
+        start_at = float(body.get("start_at"))
+    except (TypeError, ValueError):
+        return jsonify(error="start_at must be a number"), 400
+    if _effect_name != "sequence" or not SEQ_NOW["seq"]:
+        return jsonify(error="no song show is playing"), 409
+    shift = start_at - SEQ_NOW["start_at"]
+    if abs(shift) > 10:
+        return jsonify(error="that's too far off to be the same song"), 400
+    SEQ_NOW["start_at"] = start_at
+    return jsonify(ok=True, shifted_ms=round(shift * 1000))
+
+
 @app.route("/api/music/status")
 def api_music_status():
     """Live view of what the music listener hears (level, bass, beats, BPM, big moments)."""
