@@ -236,6 +236,14 @@ fun LightsScreen(prefs: Prefs) {
                 OutlinedButton(onClick = { SongPlayer.stop(ctx, tellServer = false); act("Stopped") {
                     api.post("/api/party/stop"); api.post("/api/effect/stop"); api.post("/api/music/song/stop")
                 } }) { Text("⏹ Stop") }
+                val resume = nowPlaying?.takeIf { it.has("resume") && !it.isNull("resume") }?.optString("resume")
+                if (resume != null) {
+                    Button(onClick = { act("Resumed $resume") { api.post("/api/resume") } },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2AD3B9))) {
+                        Text("▶ Resume $resume", color = Color(0xFF071018), fontWeight = FontWeight.Bold)
+                    }
+                }
                 OutlinedButton(onClick = { act("All on") { api.post("/api/lan/all", JSONObject().put("on", true)) } }) { Text("💡 All on") }
                 OutlinedButton(onClick = { act("All off") {
                     api.post("/api/party/stop"); api.post("/api/effect/stop"); api.post("/api/lan/all", JSONObject().put("on", false))

@@ -828,6 +828,7 @@
 
   <button id="chaseBtn" onclick="toggleEffect()" data-tip="Start the selected effect on your lights">Start</button>
   <button class="off" onclick="stopChase()" data-tip="Stop the running effect">Stop</button>
+  <button class="off" id="resumeBtn" onclick="resumeShow()" style="display:none" data-tip="Start the last show again">▶ Resume</button>
   <button class="off" id="allOnBtn" onclick="toggleAllPower()" data-tip="Turn every bulb on or off at once">💡 All On/Off</button>
   <button class="off" id="linkBtn" onclick="toggleLinkMode()" data-tip="Tap bulbs in the order effects should travel">🔗 Set order</button>
   <button class="off" onclick="surprise()" data-tip="Pick a random effect and start it">🎲 Surprise</button>
@@ -1845,6 +1846,23 @@ async function startParty(theme){
   btn.classList.add('active');
   btn.textContent = theme === 'christmas' ? '🎄 Christmas…' : '🎉 Party…';
   await api('/api/party/start', {theme});
+}
+async function resumeShow(){
+  const r = await fetch('/api/resume', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+  const d = await r.json().catch(() => ({}));
+  if(!r.ok){ alert(d.error || 'Could not resume.'); return; }
+  document.getElementById('resumeBtn').style.display = 'none';
+  try{
+    const s = await (await fetch('/api/effect/status')).json();
+    if(s.party){
+      partyTheme = s.party;
+      const btn = document.getElementById(s.party === 'christmas' ? 'xmasBtn' : 'partyBtn');
+      btn.classList.add('active'); btn.textContent = s.party === 'christmas' ? '🎄 Christmas…' : '🎉 Party…';
+    } else if(s.running){
+      chasing = true;
+      const b = document.getElementById('chaseBtn'); b.textContent = 'Running…'; b.classList.add('active');
+    }
+  }catch(e){}
 }
 function toggleParty(){ partyTheme === 'random' ? stopParty() : startParty('random'); }
 function toggleChristmas(){ partyTheme === 'christmas' ? stopParty() : startParty('christmas'); }
@@ -2982,6 +3000,9 @@ async function pollPartyNow(){
     } else {
       bar.style.display = 'none';
     }
+    const rb = document.getElementById('resumeBtn');
+    if(partyNow.resume){ rb.textContent = '▶ Resume ' + partyNow.resume; rb.style.display = ''; }
+    else { rb.style.display = 'none'; }
     if(document.getElementById('playlistModal').style.display === 'flex') renderPlaylist();
   }
   setTimeout(pollPartyNow, 2000);

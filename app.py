@@ -1963,6 +1963,9 @@ def api_effect_start():
     if not isinstance(colors, list) or not colors:
         return jsonify(error="colors must be a non-empty list"), 400
     _party_stop.set()  # a manual effect takes over from the party loop
+    if effect != "musicsync":    # Music Sync needs the PC's audio; resume is for light shows
+        LAST_SHOW.clear()
+        LAST_SHOW.update(kind="effect", ips=list(ips), effect=effect, colors=colors, step_ms=step_ms)
     _log(f"effect start: {effect} ({len(ips)} bulbs)")
     start_effect(ips, effect, colors, step_ms)
     return jsonify(started=True, effect=effect, ips=len(ips), step_ms=step_ms)
@@ -2105,7 +2108,48 @@ def api_party_now():
     """What the party is playing right now and how much of its part is left."""
     left = max(0.0, PARTY_NOW["started"] + PARTY_NOW["length"] - time.time()) if PARTY_NOW["effect"] else 0
     return jsonify(theme=PARTY_NOW["theme"], effect=PARTY_NOW["effect"],
-                   length=PARTY_NOW["length"], remaining=round(left, 1))
+                   length=PARTY_NOW["length"], remaining=round(left, 1),
+                   resume=None if _anything_playing() else _last_show_label())
+
+
+# ---- resume: Stop, then bring back the last show with one tap ----
+LAST_SHOW = {}   # {"kind": "party", "theme"} or {"kind": "effect", "ips", "effect", "colors", "step_ms"}
+
+
+def _anything_playing():
+    """A party or an effect is running right now (the party's own thread, not just its label)."""
+    party = bool(_party_thread and _party_thread.is_alive() and not _party_stop.is_set())
+    effect = bool(_effect_thread and _effect_thread.is_alive() and not _effect_stop.is_set())
+    return party or effect
+
+
+def _last_show_label():
+    if LAST_SHOW.get("kind") == "party":
+        t = LAST_SHOW["theme"]
+        return "🎄 Christmas" if t == "christmas" else "🎉 Party" if t == "random" else f"🎭 {t}"
+    if LAST_SHOW.get("kind") == "effect":
+        return f"✨ {LAST_SHOW['effect']}"
+    return None
+
+
+@app.route("/api/resume", methods=["POST"])
+def api_resume():
+    """Start the last party theme or effect again (after Stop, All off or the show turning off)."""
+    last = dict(LAST_SHOW)
+    if last.get("kind") == "party" and last.get("theme") in PARTY_THEMES:
+        _effect_stop.set()
+        _log(f"resume: party {last['theme']}")
+        _start_party(last["theme"])
+    elif last.get("kind") == "effect":
+        ips = [ip for ip in (_known_ip(i) for i in last.get("ips", [])) if ip]
+        if not ips:
+            return jsonify(error="those lights aren't set up any more"), 400
+        _party_stop.set()
+        _log(f"resume: effect {last['effect']}")
+        start_effect(ips, last["effect"], last["colors"], last["step_ms"])
+    else:
+        return jsonify(error="nothing to resume yet: start a show first"), 400
+    return jsonify(resumed=True, show=_last_show_label())
 
 
 _party_next = []                      # shows queued with "play now" from the playlist
@@ -2195,6 +2239,8 @@ def _start_party(theme):
     global _party_thread
     if not theme or theme not in PARTY_THEMES:
         theme = "random"
+    LAST_SHOW.clear()
+    LAST_SHOW.update(kind="party", theme=theme)
     _party_stop.set()
     if _party_thread and _party_thread.is_alive():
         _party_thread.join(timeout=2)
