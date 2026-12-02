@@ -660,23 +660,27 @@ class SequenceShow:
         self.n = len(pts)
         # bulbs from left to right on the layout: a note's pitch picks one of them
         self.by_x = sorted(range(self.n), key=lambda i: (pts[i][0], pts[i][1])) if self.n else []
-        self.notes = sorted(seq.get("notes", []), key=lambda e: e["t"])
         self.sections = seq.get("sections") or [{"t": 0, "end": seq.get("duration", 0), "level": 0.6}]
         self.duration = float(seq.get("duration", 0))
         loud = [s["level"] for s in self.sections]
         self.loudest = max(loud) if loud else 1.0
-        # whole-house flashes: only the strongest hits, at most one per beat, so the single-bulb
-        # runs stay the star; white only for real slams, at most one every 2.5 s
-        beat = 60.0 / seq["bpm"] if seq.get("bpm") else 0.4
-        self.hits, last, last_white = [], -9.0, -9.0
-        for h in sorted(seq.get("hits", []), key=lambda e: e["t"]):
-            if h["v"] >= 0.85 and h["t"] - last >= beat * 0.9:
-                white = h["v"] >= 1.0 and h["t"] - last_white >= 2.5 and self._section(h["t"])[1]["level"] >= 0.55
-                self.hits.append({"t": h["t"], "v": h["v"], "white": white})
-                last = h["t"]
-                if white:
-                    last_white = h["t"]
-        self.ni = self.hi = 0          # first event that can still be visible
+        # notes: each bulb stays fully on until the next note starts (a crisp chase), then cuts
+        notes = sorted(seq.get("notes", []), key=lambda e: e["t"])
+        self.notes = []
+        for j, e in enumerate(notes):
+            nxt = notes[j + 1]["t"] if j + 1 < len(notes) else e["t"] + 0.5
+            hold = 0.5 if self._section(e["t"])[1]["level"] < 0.45 else 0.25
+            bulb = self.by_x[min(self.n - 1, int(round(e["pos"] * (self.n - 1))))] if self.n else 0
+            self.notes.append({"t": e["t"], "end": min(nxt, e["t"] + hold), "bulb": bulb, "k": j})
+        # BANGS: the whole band slamming at once -> the whole house, full white, full brightness
+        bangs = seq.get("bangs")
+        if bangs is None:   # sequences made before bangs existed: use the very strongest hits
+            bangs = [h for h in seq.get("hits", []) if h.get("v", 0) >= 1.0]
+        self.bangs = sorted(bangs, key=lambda e: e["t"])
+        self.ni = self.bi = 0          # first event that can still be visible
+
+    BANG_WHITE = 0.10   # seconds of full white, every bulb
+    BANG_FADE = 0.11    # then it sinks into the section colour, quickly, so the chase shows again
 
     def _section(self, t):
         k = 0
@@ -698,42 +702,36 @@ class SequenceShow:
         if quiet:
             glow = scale(pal[0], 0.10 + 0.04 * math.sin(t * 2.0))
             out = [glow[:] for _ in range(self.n)]
-        # notes: one bulb each, quick fade (longer in quiet parts so melodies linger)
-        decay = 0.35 if quiet else 0.16
-        while self.ni < len(self.notes) and self.notes[self.ni]["t"] < t - decay * 5:
+        # notes: the bulb at the note's pitch, FULL colour until the next note, then a hard cut
+        while self.ni < len(self.notes) and self.notes[self.ni]["end"] < t - 0.3:
             self.ni += 1
         if self.ni and self.notes[self.ni - 1]["t"] > t:         # jumped back (restart): rescan
             self.ni = 0
         j = self.ni
         while j < len(self.notes) and self.notes[j]["t"] <= t:
             e = self.notes[j]
-            b = self.by_x[min(self.n - 1, int(round(e["pos"] * (self.n - 1))))]
-            col = pal[j % len(pal)] if finale else pal[int(e["midi"]) % len(pal)]
-            a = math.exp(-(t - e["t"]) / decay) * (0.55 + 0.45 * e["v"])
-            out[b] = [max(out[b][c], col[c] * a) for c in range(3)]
+            a = 1.0 if t < e["end"] else math.exp(-(t - e["end"]) / 0.04)
+            if a > 0.02:
+                col = pal[e["k"] % len(pal)]
+                b = e["bulb"]
+                out[b] = [max(out[b][c], col[c] * a) for c in range(3)]
             j += 1
-        # hits: the whole house punches; the biggest go white
-        while self.hi < len(self.hits) and self.hits[self.hi]["t"] < t - 1.0:
-            self.hi += 1
-        if self.hi and self.hits[self.hi - 1]["t"] > t:
-            self.hi = 0
-        flash, white, hc = 0.0, 0.0, pal[0]
-        j = self.hi
-        while j < len(self.hits) and self.hits[j]["t"] <= t:
-            h = self.hits[j]
-            a = math.exp(-(t - h["t"]) / 0.09)
-            if a > flash:
-                flash, hc = a, pal[j % len(pal)]
-            if h["white"]:
-                white = max(white, math.exp(-(t - h["t"]) / 0.07))
+        # bangs: EVERY bulb full white at full brightness, then sink into the section colour
+        while self.bi < len(self.bangs) and self.bangs[self.bi]["t"] < t - 1.0:
+            self.bi += 1
+        if self.bi and self.bangs[self.bi - 1]["t"] > t:
+            self.bi = 0
+        j = self.bi
+        while j < len(self.bangs) and self.bangs[j]["t"] <= t:
+            age = t - self.bangs[j]["t"]
+            if age < self.BANG_WHITE:
+                c = WHITE
+            else:
+                fade = math.exp(-(age - self.BANG_WHITE) / self.BANG_FADE)
+                c = scale(mix(pal[j % len(pal)], WHITE, fade * 0.5), fade)
+            for i in range(self.n):
+                out[i] = [max(out[i][ch], c[ch]) for ch in range(3)]
             j += 1
-        if flash > 0.02:
-            amount = flash * (0.75 if finale else 0.5 if not quiet else 0.25)
-            for i in range(self.n):
-                out[i] = [max(out[i][c], hc[c] * amount) for c in range(3)]
-        if white > 0.02:
-            for i in range(self.n):
-                out[i] = [max(out[i][c], 255 * white) for c in range(3)]
         return out
 
 

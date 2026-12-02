@@ -16,6 +16,60 @@ def quiet_shows(app_module, monkeypatch):
     A._effect_stop.set()
 
 
+def _song_show(data_dir):
+    import json
+    import os
+    d = os.path.join(data_dir, "sequences")
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, "test-song.json"), "w") as f:
+        json.dump({"title": "Test Song", "duration": 30.0, "notes": [{"t": 1, "midi": 60, "pos": 0, "v": 1}],
+                   "sections": [{"t": 0, "end": 30, "level": 0.8}]}, f)
+
+
+def _wait_for(cond, secs=4):
+    import time
+    end = time.time() + secs
+    while time.time() < end and not cond():
+        time.sleep(0.05)
+    return cond()
+
+
+def test_stopping_a_song_brings_back_the_show_from_before(client, app_module, data_dir, quiet_shows):
+    import time
+    _song_show(data_dir)
+    client.post("/api/party/start", json={"theme": "christmas"})
+    assert _wait_for(lambda: app_module._anything_playing())
+    client.post("/api/sequence/play", json={"name": "test-song", "start_at": time.time()})
+    assert _wait_for(lambda: ("effect", "sequence") in quiet_shows)
+    client.post("/api/music/song/stop", json={"resume": True})          # the song player's Stop
+    assert _wait_for(lambda: quiet_shows.count(("party", "christmas")) == 2)
+
+
+def test_the_main_stop_button_stops_everything(client, app_module, data_dir, quiet_shows):
+    import time
+    _song_show(data_dir)
+    client.post("/api/party/start", json={"theme": "christmas"})
+    assert _wait_for(lambda: app_module._anything_playing())
+    client.post("/api/sequence/play", json={"name": "test-song", "start_at": time.time()})
+    assert _wait_for(lambda: ("effect", "sequence") in quiet_shows)
+    client.post("/api/music/song/stop", json={})                          # Lights tab ⏹ Stop
+    time.sleep(0.8)
+    assert quiet_shows.count(("party", "christmas")) == 1
+    assert client.get("/api/party/now").get_json()["resume"] == "🎄 Christmas"   # button still offered
+
+
+def test_nothing_comes_back_if_nothing_was_playing(client, app_module, data_dir, quiet_shows):
+    import time
+    _song_show(data_dir)
+    client.post("/api/party/start", json={"theme": "christmas"})
+    client.post("/api/party/stop", json={})
+    client.post("/api/sequence/play", json={"name": "test-song", "start_at": time.time()})
+    assert _wait_for(lambda: ("effect", "sequence") in quiet_shows)
+    client.post("/api/music/song/stop", json={"resume": True})
+    time.sleep(0.8)
+    assert quiet_shows.count(("party", "christmas")) == 1
+
+
 def test_nothing_to_resume_before_any_show(client, quiet_shows):
     assert client.get("/api/party/now").get_json()["resume"] is None
     r = client.post("/api/resume", json={})

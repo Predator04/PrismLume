@@ -23,7 +23,7 @@ from flask import Flask, jsonify, request, session, render_template_string
 app = Flask(__name__)
 
 API_BASE = "https://developer-api.govee.com"
-VERSION = "2.28.0"
+VERSION = "2.29.0"
 BUILD_DATE = "2026-11-30"
 
 # config/data dir vs bundled resource dir (PyInstaller onefile + Docker friendly)
@@ -841,12 +841,14 @@ def _run_show(ip_list, effect, colors, step_ms):
                 st = time.time() - SEQ_NOW["start_at"]
                 if st > show.duration + 0.5:
                     _log(f"song show finished: {SEQ_NOW['title']}")
+                    threading.Thread(target=_after_song, daemon=True).start()
                     break
                 frame = show.frame(st)
             elif is_song:
                 snap = _song_snapshot()
                 if snap["ended"]:
                     _log("song show finished")
+                    threading.Thread(target=_after_song, daemon=True).start()
                     break
                 frame = show.frame(t, snap)
             else:
@@ -906,6 +908,7 @@ def api_music_song():
     ips = _ordered_ips()
     if not ips:
         return jsonify(error="no lights set up"), 400
+    _note_song_starting()
     SONG.update(beats=beats, energy=energy, duration=duration, start_at=start_at, step=step,
                 title=str(body.get("title", ""))[:80])
     _party_stop.set()
@@ -917,9 +920,16 @@ def api_music_song():
 
 @app.route("/api/music/song/stop", methods=["POST"])
 def api_music_song_stop():
+    """Stop the song show. {"resume": true} (the song player's own Stop) brings back the show that
+    was on before the song; without it (the main Stop button) everything stays off."""
+    body = request.get_json(silent=True) or {}
     SONG.update(duration=0.0)
     if _effect_name in ("songsync", "sequence"):
         _effect_stop.set()
+    if body.get("resume"):
+        threading.Thread(target=_after_song, daemon=True).start()
+    else:
+        _before_song["show"] = False
     return jsonify(stopped=True)
 
 
@@ -986,6 +996,7 @@ def api_sequence_play():
     ips = _ordered_ips()
     if not ips:
         return jsonify(error="no lights set up"), 400
+    _note_song_starting()
     SEQ_NOW.update(seq=seq, name=body["name"], title=str(seq.get("title") or body["name"])[:80], start_at=start_at)
     _party_stop.set()
     _log(f"song show: {SEQ_NOW['title']} ({len(seq['notes'])} notes, {seq['duration']:.0f}s)")
@@ -2236,9 +2247,8 @@ def _last_show_label():
     return None
 
 
-@app.route("/api/resume", methods=["POST"])
-def api_resume():
-    """Start the last party theme or effect again (after Stop, All off or the show turning off)."""
+def _resume_last():
+    """Start LAST_SHOW again. Returns an error message, or None when it started."""
     last = dict(LAST_SHOW)
     if last.get("kind") == "party" and last.get("theme") in PARTY_THEMES:
         _effect_stop.set()
@@ -2247,13 +2257,51 @@ def api_resume():
     elif last.get("kind") == "effect":
         ips = [ip for ip in (_known_ip(i) for i in last.get("ips", [])) if ip]
         if not ips:
-            return jsonify(error="those lights aren't set up any more"), 400
+            return "those lights aren't set up any more"
         _party_stop.set()
         _log(f"resume: effect {last['effect']}")
         start_effect(ips, last["effect"], last["colors"], last["step_ms"])
     else:
-        return jsonify(error="nothing to resume yet: start a show first"), 400
+        return "nothing to resume yet: start a show first"
+    return None
+
+
+@app.route("/api/resume", methods=["POST"])
+def api_resume():
+    """Start the last party theme or effect again (after Stop, All off or the show turning off)."""
+    err = _resume_last()
+    if err:
+        return jsonify(error=err), 400
     return jsonify(resumed=True, show=_last_show_label())
+
+
+# ---- after a song: whatever show was on before it comes back by itself ----
+_before_song = {"show": False}
+_before_song_lock = threading.Lock()
+
+
+def _note_song_starting():
+    """Call before a song show takes over: remember if a light show was playing."""
+    song_now = _effect_name in ("songsync", "sequence") and bool(
+        _effect_thread and _effect_thread.is_alive() and not _effect_stop.is_set())
+    if song_now:
+        return                                   # a song replacing a song: keep what was before
+    _before_song["show"] = _anything_playing() and bool(LAST_SHOW)
+
+
+def _after_song():
+    """The song ended (or its player was stopped): bring back the show from before it."""
+    with _before_song_lock:
+        if not _before_song["show"]:
+            return
+        _before_song["show"] = False
+    deadline = time.time() + 3
+    while time.time() < deadline and _effect_thread and _effect_thread.is_alive() \
+            and _effect_name in ("songsync", "sequence"):
+        time.sleep(0.05)
+    if _anything_playing():
+        return                                   # something else already started
+    _resume_last()
 
 
 _party_next = []                      # shows queued with "play now" from the playlist

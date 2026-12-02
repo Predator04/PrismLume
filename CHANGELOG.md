@@ -2,6 +2,13 @@
 
 What's new in each PrismLume release. The Windows app shows a banner when a new version is out, and **Update now** installs it.
 
+## [2.29.0] - 2026-12-01
+### Changed
+- **Song shows hit harder.** The big bangs, where the whole band slams at once, now light **every bulb full white at full brightness**, then fade quickly into the section's colour. The chases are crisp: each note's bulb is fully on until the next note, then cuts off, with no other flashing to wash them out. Wizards in Winter has 148 bangs. Song shows made earlier: run `scripts/sequence_song.py` again to get their bangs.
+
+### Added
+- **Your show comes back after a song.** When a song show ends, or you stop it from the song player (phone Song tab or dashboard), the show that was on before starts again. The main ⏹ Stop still turns everything off. The phone's Song tab also has a ▶ Resume button.
+
 ## [2.28.0] - 2026-12-01
 ### Added
 - **Song shows, choreographed note by note.** A song is turned into a light sequence: every note lights one bulb at its pitch (low notes left, high notes right), so fast runs race across the house. Big drum hits flash the whole house, and each part of the song gets its own colours. Pick one from **🎻 Song show…** on the dashboard and the PC plays the song with the lights in sync. Or open the phone app's **Song** tab: **Song shows on your PC** streams the song to your phone and plays it with the lights, with nothing to copy to the phone. Make one with `python scripts/sequence_song.py song.mp3 <data>/sequences/<name>.json`, and put `<name>.mp3` next to it for PC playback. The song file stays on your PC.

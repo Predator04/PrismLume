@@ -77,6 +77,21 @@ def analyse(path):
         notes.append({"t": round(float(times[i]), 3), "midi": round(69 + 12 * np.log2(f / 440), 2),
                       "v": float(note_env[i])})
 
+    # ---- BANGS: the whole band hitting at once (lows, mids and highs all jump together).
+    # Scored against the whole song, so only the real slams count, not the steady drum beat.
+    lo_f = flux[:, band(freqs, 35, 200)].mean(axis=1)
+    mi_f = flux[:, band(freqs, 200, 2000)].mean(axis=1)
+    hi_f = flux[:, band(freqs, 2000, 9000)].mean(axis=1)
+    full = np.convolve(np.cbrt(lo_f * mi_f * hi_f), np.ones(3) / 3, mode="same")
+    ref = np.percentile(full, 99)
+    bangs = []
+    for i in np.argsort(-full):
+        if full[i] < 0.75 * ref:
+            break
+        if all(abs(times[i] - b["t"]) > 0.25 for b in bangs):
+            bangs.append({"t": round(float(times[i]), 3), "v": round(float(min(1.0, full[i] / ref)), 3)})
+    bangs.sort(key=lambda b: b["t"])
+
     # ---- big hits: drums / bass stabs / full-band slams
     hits = [{"t": round(float(times[i]), 3), "v": float(hit_env[i])}
             for i in peaks(hit_env, times, min_gap=0.18, k=5.0, window_s=2.0)]
@@ -125,7 +140,7 @@ def analyse(path):
     while bpm and bpm < 90:
         bpm *= 2
     return {"version": 1, "duration": round(duration, 3), "bpm": round(float(bpm), 1),
-            "notes": notes, "hits": hits, "sections": sections,
+            "notes": notes, "hits": hits, "bangs": bangs, "sections": sections,
             "loudness": [round(float(v), 3) for v in loud], "loudness_step": step}
 
 
@@ -135,7 +150,7 @@ if __name__ == "__main__":
     seq["title"] = sys.argv[3] if len(sys.argv) > 3 else src.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].rsplit(".", 1)[0]
     with open(dst, "w", encoding="utf-8") as f:
         json.dump(seq, f, separators=(",", ":"))
-    print(f"{seq['title']}: {seq['duration']:.0f}s, {len(seq['notes'])} notes, {len(seq['hits'])} hits, "
+    print(f"{seq['title']}: {seq['duration']:.0f}s, {len(seq['notes'])} notes, {len(seq['bangs'])} bangs, {len(seq['hits'])} hits, "
           f"~{seq['bpm']} BPM, {len(seq['sections'])} sections")
     for s in seq["sections"]:
         print(f"  {int(s['t'] // 60)}:{s['t'] % 60:05.2f} - {int(s['end'] // 60)}:{s['end'] % 60:05.2f}  loudness {s['level']:.2f}")
