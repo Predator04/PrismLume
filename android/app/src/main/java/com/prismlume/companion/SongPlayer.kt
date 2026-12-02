@@ -216,8 +216,11 @@ object SongPlayer {
         SongService.stop(ctx)
         if (wasActive) message = "Stopped"
         if (tellServer && wasActive) {
+            // the song player's Stop: PrismLume brings back the show that was on before the song
             val server = Prefs(ctx).server
-            scope.launch { runCatching { Api(server).post("/api/music/song/stop") } }
+            scope.launch {
+                runCatching { Api(server).post("/api/music/song/stop", JSONObject().put("resume", true)) }
+            }
         }
     }
 

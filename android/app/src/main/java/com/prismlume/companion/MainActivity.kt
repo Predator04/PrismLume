@@ -281,8 +281,29 @@ fun SongScreen(prefs: Prefs) {
         pcShows = runCatching { Api(prefs.server).getArray("/api/sequences").objects() }.getOrDefault(emptyList())
             .filter { it.optBoolean("audio") }
     }
+    // the show PrismLume can bring back (when nothing is playing), checked every few seconds
+    var resume by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(prefs.server) {
+        while (isActive) {
+            resume = runCatching { Api(prefs.server).get("/api/party/now") }.getOrNull()
+                ?.takeIf { it.has("resume") && !it.isNull("resume") }?.optString("resume")
+            delay(4000)
+        }
+    }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        val r = resume
+        if (r != null && !sp.playing && !sp.syncing) {
+            Row(Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
+                Button(onClick = {
+                    scope.launch { runCatching { Api(prefs.server).post("/api/resume") }; resume = null }
+                }, shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2AD3B9))) {
+                    Text("▶ Resume $r", color = Color(0xFF071018), fontWeight = FontWeight.Bold)
+                }
+            }
+        }
         if (pcShows.isNotEmpty()) Section("Song shows on your PC") {
             Text("Made note by note for the song. The song plays from this phone, streamed from PrismLume.",
                 color = Dim, fontSize = 13.sp)

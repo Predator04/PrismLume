@@ -1814,8 +1814,12 @@ async function clockOffsetMs(){
   return off;
 }
 async function playSongShow(name){
-  await stopChase();
-  try{ await api('/api/party/stop', {}); }catch(e){}
+  // don't stop the running show here: PrismLume takes over from it and brings it back after the song
+  if(songAudio){ songAudio.onended = null; songAudio.pause(); songAudio = null; }
+  partyTheme = null;
+  ['partyBtn','xmasBtn'].forEach(id => document.getElementById(id).classList.remove('active'));
+  document.getElementById('partyBtn').textContent = '🎉 Party';
+  document.getElementById('xmasBtn').textContent = '🎄 Christmas';
   const list = await (await fetch('/api/sequences')).json();
   const s = list.find(x => x.name === name);
   if(!s) return;
@@ -1845,7 +1849,14 @@ async function playSongShow(name){
 }
 
 async function stopChase(){
-  if(songAudio){ songAudio.pause(); songAudio = null; try{ await api('/api/music/song/stop', {}); }catch(e){} }
+  if(songAudio){
+    // stopping a song brings back the show that was on before it
+    songAudio.onended = null; songAudio.pause(); songAudio = null;
+    try{ await api('/api/music/song/stop', {resume: true}); }catch(e){}
+    chasing = false;
+    const b = document.getElementById('chaseBtn'); b.textContent = 'Start'; b.classList.remove('active');
+    return;
+  }
   if(chasing){ await api('/api/effect/stop', {}); }
   chasing = false;
   const b = document.getElementById('chaseBtn');
