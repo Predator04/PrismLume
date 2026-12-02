@@ -3,6 +3,8 @@
 What's new in each PrismLume release. The Windows app shows a banner when a new version is out, and **Update now** installs it.
 
 ## [Unreleased]
+
+## [2.26.0] - 2026-12-01
 ### Added
 - **Turn the show off at a set time.** In ⏰ Schedule, choose when tonight's show ends: sunrise (all night, as before) or 9 PM through 2 AM. The countdown by the clock shows "🌙 Off 11:00 PM · in …".
 - **Weather next to the clock:** the temperature and conditions where your lights are, with a heads-up like "🌧️ 48% 5:00 PM" when rain or snow is likely before the show ends. Choose °F or °C in ⚙️ Settings. Uses Open-Meteo (free, no account).
@@ -101,7 +103,8 @@ What's new in each PrismLume release. The Windows app shows a banner when a new 
 - Security and reliability fixes from a full code review, including stored cross-site scripting, a forgeable PIN cookie and cross-site requests.
 - Sunset automation in time zones where sunset falls after midnight UTC.
 
-[Unreleased]: https://github.com/Predator04/PrismLume/compare/v2.25.0...HEAD
+[Unreleased]: https://github.com/Predator04/PrismLume/compare/v2.26.0...HEAD
+[2.26.0]: https://github.com/Predator04/PrismLume/releases/tag/v2.26.0
 [2.25.0]: https://github.com/Predator04/PrismLume/releases/tag/v2.25.0
 [2.24.4]: https://github.com/Predator04/PrismLume/releases/tag/v2.24.4
 [2.24.3]: https://github.com/Predator04/PrismLume/releases/tag/v2.24.3
