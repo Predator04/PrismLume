@@ -39,6 +39,7 @@ It runs on a Windows PC (a small tray app) or a home server/NAS (Docker), and yo
 
 **📱 Easy to live with**
 - Open it on your phone: **⚙️ Settings** shows a QR code. Add it to your home screen and it works like an app.
+- **Android app** (`PrismLume.apk` on the [release page](https://github.com/Predator04/PrismLume/releases/latest)): notifications when a show starts or ends, a bulb drops offline, rain is coming or an update is out, plus **song shows**: pick a song on your phone and the lights follow its beat. Open the APK on your phone, allow installs from your browser, then scan the QR code in **⚙️ Settings**.
 - **One-click updates.** A banner appears when there's a new version; **Update now** installs it and restarts.
 - **Crash-safe.** Every save keeps a backup, and a damaged file can't wipe your setup.
 - Optional **PIN lock** for the whole app.

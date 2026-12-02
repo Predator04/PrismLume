@@ -23,7 +23,7 @@ from flask import Flask, jsonify, request, session, render_template_string
 app = Flask(__name__)
 
 API_BASE = "https://developer-api.govee.com"
-VERSION = "2.26.0"
+VERSION = "2.27.0"
 BUILD_DATE = "2026-11-30"
 
 # config/data dir vs bundled resource dir (PyInstaller onefile + Docker friendly)
@@ -593,7 +593,8 @@ def lan_kelvin(ip, k):
 
 # ---- reachability / offline indicator (throttled background probe) ----
 ONLINE = {}  # {ip: bool}
-_offline_count = {}  # {ip: consecutive missed pings} — a bulb counts as unplugged after 2 (~1 minute)
+_offline_count = {}  # {ip: consecutive missed checks}
+_OFFLINE_AFTER = 3   # missed checks (30 s apart) before a bulb shows offline / counts as unplugged
 _online_thread = None
 _online_thread_lock = threading.Lock()
 _ONLINE_INTERVAL = 30  # seconds between full sweeps
@@ -636,14 +637,21 @@ def _probe_ip(ip):
     if not _ping_works():
         return True          # can't tell: don't claim the bulb is offline
     try:
+        # 2 s, not 1 s: bulbs on weak or power-saving Wi-Fi often take 0.5–1 s to answer
         if _plat.system() == "Windows":
-            cmd = ["ping", "-n", "1", "-w", "1000", ip]
+            cmd = ["ping", "-n", "1", "-w", "2000", ip]
         else:
-            cmd = ["ping", "-c", "1", "-W", "1", ip]
+            cmd = ["ping", "-c", "1", "-W", "2", ip]
         r = subprocess.run(cmd, stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL, timeout=3,
+                           stderr=subprocess.DEVNULL, timeout=4,
                            creationflags=no_win)
-        return r.returncode == 0
+        if r.returncode == 0:
+            return True
+    except Exception:
+        pass
+    # no ping answer: ask the bulb itself before calling it offline (some ignore the odd ping)
+    try:
+        return ip in _query_status([ip], timeout=1.0)
     except Exception:
         return False
 
@@ -656,9 +664,14 @@ def _online_loop():
                 now_up = _probe_ip(ip)
                 misses = _offline_count.get(ip, 0)
                 _offline_count[ip] = 0 if now_up else misses + 1
-                # show "offline" only after two missed checks: Wi-Fi bulbs drop the odd ping
-                ONLINE[ip] = now_up or misses + 1 < 2
-                if now_up and misses >= 2:
+                # show "offline" only after three missed checks (~90 s): Wi-Fi bulbs go quiet now and then
+                ONLINE[ip] = now_up or misses + 1 < _OFFLINE_AFTER
+                name = NAMES.get(next((d for d, i in LAN_MAP.items() if i == ip), ""), ip)
+                if not now_up and misses + 1 == _OFFLINE_AFTER:
+                    _event("offline", f"💡 {name} is offline", "It hasn't answered for over a minute. "
+                           "Check it has power and Wi-Fi.", key=f"offline:{ip}")
+                if now_up and misses >= _OFFLINE_AFTER:
+                    _event("online", f"💡 {name} is back online", "", key=f"online:{ip}")
                     # a bulb was unplugged / lost power and just came back: smart bulbs power up ON,
                     # so put it straight back into whatever state it should be in right now
                     try:
@@ -792,11 +805,12 @@ def _worth_sending(prev, c, age):
 def _run_show(ip_list, effect, colors, step_ms):
     """Drive a frame-based show from shows.py at ~14 fps, only sending colours that changed.
     The speed slider scales show time (400 ms = normal speed)."""
-    show = shows.SHOWS[effect](_bulb_positions(ip_list), colors)
-    is_music = getattr(show, "MUSIC", False)
+    is_song = effect == "songsync"          # a song played by the phone app (beat map, not live audio)
+    show = shows.SHOWS["musicsync" if is_song else effect](_bulb_positions(ip_list), colors)
+    is_music = getattr(show, "MUSIC", False) and not is_song
     # music runs in real time and refreshes faster so beats land on time
-    speed = 1.0 if is_music else _show_speed(step_ms)
-    tick = 0.04 if is_music else 0.07
+    speed = 1.0 if (is_music or is_song) else _show_speed(step_ms)
+    tick = 0.04 if (is_music or is_song) else 0.07
     if is_music:
         music.LISTENER.acquire()
     try:
@@ -809,7 +823,14 @@ def _run_show(ip_list, effect, colors, step_ms):
             now = time.monotonic()
             t += (now - last) * speed
             last = now
-            frame = show.frame(t, music.LISTENER.snapshot()) if is_music else show.frame(t)
+            if is_song:
+                snap = _song_snapshot()
+                if snap["ended"]:
+                    _log("song show finished")
+                    break
+                frame = show.frame(t, snap)
+            else:
+                frame = show.frame(t, music.LISTENER.snapshot()) if is_music else show.frame(t)
             for ip, c in zip(ip_list, frame):
                 c = shows.clamp(c)
                 if _worth_sending(sent.get(ip), c, now - sent_at.get(ip, 0.0)):
@@ -819,6 +840,67 @@ def _run_show(ip_list, effect, colors, step_ms):
     finally:
         if is_music:
             music.LISTENER.release()
+
+
+# ---- song shows from the phone app: the phone analyses the song, then plays it in sync ----
+SONG = {"beats": [], "energy": [], "duration": 0.0, "start_at": 0.0, "title": "", "step": 0.5}
+
+
+def _song_snapshot(now=None):
+    """The same shape music.py's live listener gives MusicSync, but read from the song's beat map
+    against the shared clock, so the lights land on the beat as the phone plays the song."""
+    import bisect
+    now = time.time() if now is None else now
+    t = now - SONG["start_at"]
+    if t < 0 or t > SONG["duration"]:
+        return {"silent": True, "beats": 0, "bass": 0.0, "level": 0.0, "intense": False, "treble": 0.0,
+                "ended": t > SONG["duration"]}
+    n = bisect.bisect_right(SONG["beats"], t)
+    since = t - SONG["beats"][n - 1] if n else 9.0
+    en = SONG["energy"]
+    i = min(int(t / SONG["step"]), len(en) - 1) if en else -1
+    level = en[i] if i >= 0 else 0.5
+    avg = (sum(en) / len(en)) if en else 0.5
+    return {"silent": level < 0.03, "beats": n, "bass": max(0.0, 1.0 - since / 0.35) * (0.4 + 0.6 * level),
+            "level": level, "intense": bool(en) and level > max(0.35, avg * 1.3), "treble": level * 0.5,
+            "ended": False}
+
+
+@app.route("/api/music/song", methods=["POST"])
+def api_music_song():
+    """Phone app: {title, duration, beats: [seconds], energy: [0..1 every `step` s], step, start_at}
+    (start_at in this server's clock — the phone reads it from /ping). Lights follow the song."""
+    body = request.get_json(force=True) or {}
+    try:
+        beats = sorted(float(b) for b in (body.get("beats") or [])[:20000] if 0 <= float(b) < 3600)
+        energy = [max(0.0, min(1.0, float(e))) for e in (body.get("energy") or [])[:20000]]
+        duration = max(1.0, min(float(body.get("duration", 0)), 3600.0))
+        start_at = float(body.get("start_at", time.time() + 1))
+        step = max(0.05, min(float(body.get("step", 0.5)), 5.0))
+    except (TypeError, ValueError):
+        return jsonify(error="beats, energy, duration and start_at must be numbers"), 400
+    if not beats:
+        return jsonify(error="no beats in this song"), 400
+    if not -5 < start_at - time.time() < 60:
+        return jsonify(error="start_at must be within a minute of now (check the phone's clock sync)"), 400
+    ips = _ordered_ips()
+    if not ips:
+        return jsonify(error="no lights set up"), 400
+    SONG.update(beats=beats, energy=energy, duration=duration, start_at=start_at, step=step,
+                title=str(body.get("title", ""))[:80])
+    _party_stop.set()
+    colors = _clean_colors(body.get("colors")) if body.get("colors") else [[255, 0, 0]]
+    _log(f"song show: {SONG['title'] or 'song'} ({len(beats)} beats, {duration:.0f}s)")
+    start_effect(ips, "songsync", colors, 400)
+    return jsonify(ok=True, starts_in=round(start_at - time.time(), 2), beats=len(beats))
+
+
+@app.route("/api/music/song/stop", methods=["POST"])
+def api_music_song_stop():
+    SONG.update(duration=0.0)
+    if _effect_name == "songsync":
+        _effect_stop.set()
+    return jsonify(stopped=True)
 
 
 @app.route("/api/music/status")
@@ -1348,7 +1430,7 @@ def _run_effect(ip_list, effect, colors, step_ms):
             t += 0.06
             _effect_stop.wait(max(step_ms, 60) / 1000.0)
 
-    elif effect in shows.SHOWS:
+    elif effect in shows.SHOWS or effect == "songsync":
         _run_show(ip_list, effect, colors, step_ms)
 
     elif effect in ("gradient", "solid"):
@@ -1383,7 +1465,87 @@ def _run_chase(devices, colors, step_ms):
 # ---- routes ----
 @app.route("/ping")
 def ping():
-    return jsonify(ping="pong", app="prismlume", version=VERSION)
+    # "time" lets the phone app line its clock up with this server for song shows
+    return jsonify(ping="pong", app="prismlume", version=VERSION, time=time.time())
+
+
+# ---- events: what the phone app turns into notifications ----
+EVENTS = collections.deque(maxlen=200)
+_event_seq = [int(time.time())]       # ids keep increasing across restarts, so the phone never misses one
+_event_last = {}                      # key -> time, to avoid repeating the same alert
+_events_lock = threading.Lock()
+
+
+def _event(kind, title, text="", key=None, cooldown=600):
+    """Record something worth a phone notification. Kinds: show_start, show_end, offline, online,
+    rain, update, info. The same key isn't repeated within `cooldown` seconds."""
+    now = time.time()
+    with _events_lock:
+        if key and now - _event_last.get(key, 0) < cooldown:
+            return None
+        if key:
+            _event_last[key] = now
+        _event_seq[0] += 1
+        e = {"id": _event_seq[0], "at": now, "kind": kind, "title": title, "text": text}
+        EVENTS.append(e)
+        return e
+
+
+@app.route("/api/events")
+def api_events():
+    """Events newer than ?since=<id> (oldest first). The phone polls this."""
+    try:
+        since = int(request.args.get("since", 0))
+    except ValueError:
+        since = 0
+    with _events_lock:
+        out = [e for e in EVENTS if e["id"] > since]
+        last = EVENTS[-1]["id"] if EVENTS else _event_seq[0]
+    return jsonify(events=out[-50:], last_id=last)
+
+
+def _fmt12(hhmm):
+    try:
+        h, m = (int(x) for x in hhmm.split(":"))
+    except (ValueError, AttributeError):
+        return hhmm
+    return f"{(h % 12) or 12}:{m:02d} {'PM' if h >= 12 else 'AM'}"
+
+
+_bg = {"weather_at": 0.0, "update_at": 0.0, "rain_day": None, "update_ver": None}
+
+
+def _background_checks():
+    """Hourly: rain/snow heads-up for tonight's show. Every 6 hours: is there a newer release?"""
+    now = time.time()
+    if AUTOMATION.get("enabled") and now - _bg["weather_at"] > 3600:
+        _bg["weather_at"] = now
+        try:
+            with app.test_request_context("/api/weather"):
+                resp = api_weather()
+            data = resp.get_json() if hasattr(resp, "get_json") else None
+            alert = (data or {}).get("alert")
+            today = time.strftime("%Y-%m-%d")
+            if alert and _bg["rain_day"] != today:
+                _bg["rain_day"] = today
+                when = time.strftime("%I:%M %p", time.localtime(alert["at"])).lstrip("0")
+                word = "Snow" if alert["kind"] == "snow" else "Rain"
+                _event("rain", f"🌧️ {word} likely around {when}",
+                       f"{alert['prob']}% chance before tonight's show ends. Cover any bulbs that "
+                       "aren't rated for rain.", key="rain:" + today, cooldown=86400)
+        except Exception:
+            traceback.print_exc()
+    if now - _bg["update_at"] > 6 * 3600:
+        _bg["update_at"] = now
+        try:
+            rel = _latest_release(timeout=8)
+            tag = rel.get("tag_name", "")
+            if _parse_ver(tag) > _parse_ver(VERSION) and _bg["update_ver"] != tag:
+                _bg["update_ver"] = tag
+                _event("update", f"⬆️ PrismLume {tag} is available",
+                       "Open PrismLume and tap Update now.", key="update:" + tag, cooldown=86400 * 30)
+        except Exception:
+            pass
 
 
 @app.route("/version")
@@ -1761,7 +1923,7 @@ def start_effect(ips, effect, colors, step_ms):
     colors = _clean_colors(colors)
     step_ms = _clean_step(step_ms)
     ips = [ip for ip in (ips or []) if isinstance(ip, str)]
-    if effect not in EFFECTS:
+    if effect not in EFFECTS and effect != "songsync":   # songsync: started only by /api/music/song
         effect = "chase"
     # one effect at a time: HTTP handlers, the party loop, the scheduler and automation all call this
     with _effect_lock:
@@ -2549,6 +2711,8 @@ def _scheduler_loop():
                     if ips:
                         _party_stop.set()  # a schedule takes over from a running party
                         _log(f"schedule fired: {sch.get('name') or sid}")
+                        _event("show_start", f"⏰ {sch.get('name') or 'Schedule'} started",
+                               f"Playing {sch.get('effect', 'chase')}.")
                         start_effect(ips, sch.get("effect", "chase"),
                                      sch.get("colors", [[255, 0, 0]]),
                                      sch.get("step_ms", 400))
@@ -2558,6 +2722,10 @@ def _scheduler_loop():
             traceback.print_exc()
         try:
             _check_automation()
+        except Exception:
+            traceback.print_exc()
+        try:
+            _background_checks()
         except Exception:
             traceback.print_exc()
         time.sleep(20)
@@ -2733,6 +2901,7 @@ def _daytime_manual_check():
         _manual_override = False
         _manual_since = 0.0
         _log(f"hand-on time ({mins} min) is up — switching the lights off (sunset automation)")
+        _event("show_end", "💡 Lights switched off", f"They were on by hand for {mins} minutes.")
         for ip in LAN_MAP.values():
             lan_turn(ip, False)
         return
@@ -2793,6 +2962,10 @@ def _check_automation():
         _manual_override = False
         _last_enforce = 0.0
         _log("automation: sunset — turning on")
+        theme_name = AUTOMATION.get("theme") or AUTOMATION.get("effect") or "the show"
+        off_t = AUTOMATION.get("off_time")
+        _event("show_start", f"🎄 {theme_name.title()} show started",
+               "Lights on for sunset" + (f" — they'll go off at {_fmt12(off_t)}." if off_t else " — until sunrise."))
         ips = _ordered_ips()
         if ips:
             theme = AUTOMATION.get("theme")
@@ -2809,6 +2982,8 @@ def _check_automation():
         _last_enforce = time.time()      # the full "off" below counts as this morning's enforcement
         _log("automation: " + (f"show ends ({AUTOMATION['off_time']})" if AUTOMATION.get("off_time") else "sunrise")
              + " — turning off")
+        _event("show_end", "🌙 Show ended", "The lights are off" +
+               (" for the night." if AUTOMATION.get("off_time") else " — good morning."))
         _party_stop.set()
         _effect_stop.set()
         # join the effect thread so no late color command lands after the off
