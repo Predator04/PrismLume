@@ -828,12 +828,16 @@
 
   <button id="chaseBtn" onclick="toggleEffect()" data-tip="Start the selected effect on your lights">Start</button>
   <button class="off" onclick="stopChase()" data-tip="Stop the running effect">Stop</button>
+  <button class="off" id="resumeBtn" onclick="resumeShow()" style="display:none" data-tip="Start the last show again">▶ Resume</button>
   <button class="off" id="allOnBtn" onclick="toggleAllPower()" data-tip="Turn every bulb on or off at once">💡 All On/Off</button>
   <button class="off" id="linkBtn" onclick="toggleLinkMode()" data-tip="Tap bulbs in the order effects should travel">🔗 Set order</button>
   <button class="off" onclick="surprise()" data-tip="Pick a random effect and start it">🎲 Surprise</button>
   <button class="off" id="partyBtn" onclick="toggleParty()" data-tip="Start the party mode loop">🎉 Party</button>
   <button class="off" id="xmasBtn" onclick="toggleChristmas()" data-tip="Start the Christmas theme">🎄 Christmas</button>
   <button class="off" id="musicBtn" onclick="toggleMusic()" data-tip="Lights react to whatever this PC is playing (Spotify, YouTube…)">🎵 Music</button>
+  <select id="songSel" style="display:none" onchange="if(this.value){ playSongShow(this.value); this.value=''; }" data-tip="Play a song from this PC with a light show made for it, note by note">
+    <option value="">🎻 Song show…</option>
+  </select>
   <select id="themeSel" onchange="if(this.value){ startParty(this.value); this.value=''; }" data-tip="Watch a theme — it cycles through its effects automatically">
     <option value="">🎭 Theme…</option>
     <option value="christmas">🎄 Christmas</option>
@@ -1783,7 +1787,65 @@ async function toggleEffect(){
   document.getElementById('chaseBtn').classList.add('active');
   chasing = true;
 }
+// ---- song shows: this PC plays the song, the lights follow it note by note ----
+let songAudio = null;
+(async function loadSongShows(){
+  try{
+    const list = await (await fetch('/api/sequences')).json();
+    const sel = document.getElementById('songSel');
+    list.forEach(s => {
+      const o = document.createElement('option');
+      o.value = s.name;
+      o.textContent = `🎻 ${s.title} (${Math.floor(s.duration/60)}:${String(Math.round(s.duration%60)).padStart(2,'0')})` + (s.audio ? '' : ' · lights only');
+      sel.appendChild(o);
+    });
+    if(list.length) sel.style.display = '';
+  }catch(e){}
+})();
+async function clockOffsetMs(){
+  // server clock minus this browser's clock, from the quickest of a few round trips
+  let best = 1e9, off = 0;
+  for(let i = 0; i < 5; i++){
+    const t0 = Date.now();
+    const p = await (await fetch('/ping', {cache:'no-store'})).json();
+    const t1 = Date.now();
+    if(t1 - t0 < best){ best = t1 - t0; off = p.time * 1000 - (t0 + t1) / 2; }
+  }
+  return off;
+}
+async function playSongShow(name){
+  await stopChase();
+  try{ await api('/api/party/stop', {}); }catch(e){}
+  const list = await (await fetch('/api/sequences')).json();
+  const s = list.find(x => x.name === name);
+  if(!s) return;
+  const btn = document.getElementById('chaseBtn');
+  btn.textContent = 'Loading…';
+  let audio = null;
+  if(s.audio){
+    audio = new Audio('/api/sequence/' + encodeURIComponent(name) + '/audio');
+    audio.preload = 'auto';
+    try{
+      await new Promise((ok, bad) => { audio.oncanplaythrough = ok; audio.onerror = bad; audio.load(); });
+    }catch(e){ alert('Could not load the song file.'); btn.textContent = 'Start'; return; }
+  }
+  const off = await clockOffsetMs();
+  const startLocal = Date.now() + 1500;
+  const r = await fetch('/api/sequence/play', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({name, start_at: (startLocal + off) / 1000})});
+  if(!r.ok){ const d = await r.json().catch(() => ({})); alert(d.error || 'Could not start the song show.'); btn.textContent = 'Start'; return; }
+  songAudio = audio;
+  chasing = true;
+  btn.textContent = '🎻 ' + s.title; btn.classList.add('active');
+  if(audio){
+    setTimeout(() => audio.play().catch(() => alert('Click the page once, then try again: the browser blocked the sound.')),
+               Math.max(0, startLocal - Date.now()));
+    audio.onended = () => { songAudio = null; stopChase(); };
+  }
+}
+
 async function stopChase(){
+  if(songAudio){ songAudio.pause(); songAudio = null; try{ await api('/api/music/song/stop', {}); }catch(e){} }
   if(chasing){ await api('/api/effect/stop', {}); }
   chasing = false;
   const b = document.getElementById('chaseBtn');
@@ -1845,6 +1907,23 @@ async function startParty(theme){
   btn.classList.add('active');
   btn.textContent = theme === 'christmas' ? '🎄 Christmas…' : '🎉 Party…';
   await api('/api/party/start', {theme});
+}
+async function resumeShow(){
+  const r = await fetch('/api/resume', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+  const d = await r.json().catch(() => ({}));
+  if(!r.ok){ alert(d.error || 'Could not resume.'); return; }
+  document.getElementById('resumeBtn').style.display = 'none';
+  try{
+    const s = await (await fetch('/api/effect/status')).json();
+    if(s.party){
+      partyTheme = s.party;
+      const btn = document.getElementById(s.party === 'christmas' ? 'xmasBtn' : 'partyBtn');
+      btn.classList.add('active'); btn.textContent = s.party === 'christmas' ? '🎄 Christmas…' : '🎉 Party…';
+    } else if(s.running){
+      chasing = true;
+      const b = document.getElementById('chaseBtn'); b.textContent = 'Running…'; b.classList.add('active');
+    }
+  }catch(e){}
 }
 function toggleParty(){ partyTheme === 'random' ? stopParty() : startParty('random'); }
 function toggleChristmas(){ partyTheme === 'christmas' ? stopParty() : startParty('christmas'); }
@@ -2982,6 +3061,9 @@ async function pollPartyNow(){
     } else {
       bar.style.display = 'none';
     }
+    const rb = document.getElementById('resumeBtn');
+    if(partyNow.resume){ rb.textContent = '▶ Resume ' + partyNow.resume; rb.style.display = ''; }
+    else { rb.style.display = 'none'; }
     if(document.getElementById('playlistModal').style.display === 'flex') renderPlaylist();
   }
   setTimeout(pollPartyNow, 2000);

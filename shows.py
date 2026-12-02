@@ -642,6 +642,101 @@ class MusicSync(_Show):
         return out
 
 
+# 18. SEQUENCE — a song choreographed note by note (made by scripts/sequence_song.py):
+#   every note lights ONE bulb at its pitch (low notes left, high notes right), so fast runs race
+#   across the house; drum hits flash the whole house; each section of the song has its own colours.
+SECTION_PALETTES = [
+    [[255, 0, 0], [0, 255, 40], [255, 255, 255]],                     # candy cane + holly
+    [[0, 90, 255], [0, 230, 255], [220, 240, 255]],                   # ice
+    [[255, 0, 0], [255, 160, 0], [255, 230, 120]],                    # fire
+    [[140, 0, 255], [255, 0, 200], [255, 200, 0]],                    # royal purple + gold
+    [[0, 255, 40], [255, 255, 255], [255, 0, 0]],                     # holly first
+]
+FINALE = [[255, 0, 0], [255, 140, 0], [255, 255, 0], [0, 255, 40], [0, 200, 255], [0, 60, 255], [180, 0, 255]]
+
+
+class SequenceShow:
+    def __init__(self, pts, seq):
+        self.n = len(pts)
+        # bulbs from left to right on the layout: a note's pitch picks one of them
+        self.by_x = sorted(range(self.n), key=lambda i: (pts[i][0], pts[i][1])) if self.n else []
+        self.notes = sorted(seq.get("notes", []), key=lambda e: e["t"])
+        self.sections = seq.get("sections") or [{"t": 0, "end": seq.get("duration", 0), "level": 0.6}]
+        self.duration = float(seq.get("duration", 0))
+        loud = [s["level"] for s in self.sections]
+        self.loudest = max(loud) if loud else 1.0
+        # whole-house flashes: only the strongest hits, at most one per beat, so the single-bulb
+        # runs stay the star; white only for real slams, at most one every 2.5 s
+        beat = 60.0 / seq["bpm"] if seq.get("bpm") else 0.4
+        self.hits, last, last_white = [], -9.0, -9.0
+        for h in sorted(seq.get("hits", []), key=lambda e: e["t"]):
+            if h["v"] >= 0.85 and h["t"] - last >= beat * 0.9:
+                white = h["v"] >= 1.0 and h["t"] - last_white >= 2.5 and self._section(h["t"])[1]["level"] >= 0.55
+                self.hits.append({"t": h["t"], "v": h["v"], "white": white})
+                last = h["t"]
+                if white:
+                    last_white = h["t"]
+        self.ni = self.hi = 0          # first event that can still be visible
+
+    def _section(self, t):
+        k = 0
+        for i, s in enumerate(self.sections):
+            if s["t"] <= t:
+                k = i
+        return k, self.sections[k]
+
+    def frame(self, t):
+        out = [[0.0, 0.0, 0.0] for _ in range(self.n)]
+        if self.n == 0 or t < 0 or t > self.duration:
+            return [BLACK[:] for _ in range(self.n)]
+        k, sec = self._section(t)
+        level = sec["level"]
+        finale = level >= 0.95 * self.loudest and k >= len(self.sections) // 2
+        quiet = level < 0.45
+        pal = FINALE if finale else SECTION_PALETTES[k % len(SECTION_PALETTES)]
+        # quiet parts: a soft glow so the house never goes fully dark between notes
+        if quiet:
+            glow = scale(pal[0], 0.10 + 0.04 * math.sin(t * 2.0))
+            out = [glow[:] for _ in range(self.n)]
+        # notes: one bulb each, quick fade (longer in quiet parts so melodies linger)
+        decay = 0.35 if quiet else 0.16
+        while self.ni < len(self.notes) and self.notes[self.ni]["t"] < t - decay * 5:
+            self.ni += 1
+        if self.ni and self.notes[self.ni - 1]["t"] > t:         # jumped back (restart): rescan
+            self.ni = 0
+        j = self.ni
+        while j < len(self.notes) and self.notes[j]["t"] <= t:
+            e = self.notes[j]
+            b = self.by_x[min(self.n - 1, int(round(e["pos"] * (self.n - 1))))]
+            col = pal[j % len(pal)] if finale else pal[int(e["midi"]) % len(pal)]
+            a = math.exp(-(t - e["t"]) / decay) * (0.55 + 0.45 * e["v"])
+            out[b] = [max(out[b][c], col[c] * a) for c in range(3)]
+            j += 1
+        # hits: the whole house punches; the biggest go white
+        while self.hi < len(self.hits) and self.hits[self.hi]["t"] < t - 1.0:
+            self.hi += 1
+        if self.hi and self.hits[self.hi - 1]["t"] > t:
+            self.hi = 0
+        flash, white, hc = 0.0, 0.0, pal[0]
+        j = self.hi
+        while j < len(self.hits) and self.hits[j]["t"] <= t:
+            h = self.hits[j]
+            a = math.exp(-(t - h["t"]) / 0.09)
+            if a > flash:
+                flash, hc = a, pal[j % len(pal)]
+            if h["white"]:
+                white = max(white, math.exp(-(t - h["t"]) / 0.07))
+            j += 1
+        if flash > 0.02:
+            amount = flash * (0.75 if finale else 0.5 if not quiet else 0.25)
+            for i in range(self.n):
+                out[i] = [max(out[i][c], hc[c] * amount) for c in range(3)]
+        if white > 0.02:
+            for i in range(self.n):
+                out[i] = [max(out[i][c], 255 * white) for c in range(3)]
+        return out
+
+
 SHOWS = {
     "musicsync": MusicSync,
     "sleighride": SleighRide,

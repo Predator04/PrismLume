@@ -82,6 +82,7 @@ object SongPlayer {
         val m = map ?: return
         val u = uri ?: return
         if (playing || syncing) return
+        showName = ""
         syncing = true
         message = "Syncing with PrismLume…"
         played = 0f
@@ -102,18 +103,95 @@ object SongPlayer {
                 val offset = api.clockOffsetMs()                         // server time = phone time + offset
                 val startLocal = System.currentTimeMillis() + 2000        // 2 s to get everything ready
                 val startServer = (startLocal + offset + prefs.syncNudgeMs) / 1000.0
-                val body = JSONObject().put("title", title).put("duration", m.durationS)
-                    .put("beats", JSONArray(m.beats)).put("energy", JSONArray(m.energy))
-                    .put("step", m.stepS).put("start_at", startServer)
-                api.post("/api/music/song", body, 15000)
+                // a song show made for this song on the PC (same length)? use it: note by note
+                val match = runCatching { api.getArray("/api/sequences").objects() }.getOrDefault(emptyList())
+                    .firstOrNull { kotlin.math.abs(it.optDouble("duration") - m.durationS) < 1.5 }
+                if (match != null) {
+                    api.post("/api/sequence/play", JSONObject().put("name", match.getString("name"))
+                        .put("start_at", startServer), 15000)
+                } else {
+                    val body = JSONObject().put("title", title).put("duration", m.durationS)
+                        .put("beats", JSONArray(m.beats)).put("energy", JSONArray(m.energy))
+                        .put("step", m.stepS).put("start_at", startServer)
+                    api.post("/api/music/song", body, 15000)
+                }
                 delay(maxOf(0, startLocal - System.currentTimeMillis()))
                 mp.setOnCompletionListener { finish(ctx, "Song finished") }
                 mp.start()
                 syncing = false
                 playing = true
-                message = "▶ Playing — the lights follow the beat"
+                message = if (match != null) "▶ Playing the ${match.optString("title")} light show"
+                          else "▶ Playing — the lights follow the beat"
                 while (isActive && playing) {
                     played = runCatching { mp.currentPosition / 1000f / m.durationS.toFloat() }.getOrDefault(played)
+                    delay(250)
+                }
+            }.onFailure {
+                if (it !is CancellationException) {
+                    stop(ctx)
+                    message = "⚠ ${it.message}"
+                }
+            }
+        }
+    }
+
+    /** Name of the PC song show playing now (streamed from PrismLume), or "" for a song on the phone. */
+    var showName by mutableStateOf(""); private set
+
+    /**
+     * A song show made on the PC (scripts/sequence_song.py): the phone streams the song from
+     * PrismLume and plays it, the lights follow it note by note. Nothing needs copying to the phone.
+     */
+    fun playShow(context: Context, prefs: Prefs, name: String, showTitle: String, durationS: Double) {
+        val ctx = context.applicationContext
+        if (playing || syncing || analysing) stop(ctx)
+        syncing = true
+        showName = name
+        title = showTitle
+        map = null
+        uri = null
+        message = "Loading $showTitle from PrismLume…"
+        played = 0f
+        job = scope.launch {
+            runCatching {
+                val api = Api(prefs.server)
+                val url = prefs.server + "/api/sequence/" + Uri.encode(name) + "/audio"
+                val mp = withContext(Dispatchers.IO) {
+                    MediaPlayer().apply {
+                        setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+                        setWakeMode(ctx, PowerManager.PARTIAL_WAKE_LOCK)
+                        setDataSource(ctx, Uri.parse(url), Api.cookieHeaders(prefs.server))   // PIN login, if any
+                        prepare()
+                    }
+                }
+                player = mp
+                SongService.start(ctx, showTitle)
+                message = "Syncing with PrismLume…"
+                val offset = api.clockOffsetMs()
+                val startLocal = System.currentTimeMillis() + 1500
+                val nudge = prefs.syncNudgeMs
+                api.post("/api/sequence/play", JSONObject().put("name", name)
+                    .put("start_at", (startLocal + offset + nudge) / 1000.0), 15000)
+                delay(maxOf(0, startLocal - System.currentTimeMillis()))
+                mp.setOnCompletionListener { finish(ctx, "Song finished") }
+                mp.start()
+                syncing = false
+                playing = true
+                message = "▶ Playing the $showTitle light show"
+                var checks = 0
+                while (isActive && playing) {
+                    played = runCatching { mp.currentPosition / 1000f / durationS.toFloat() }.getOrDefault(played)
+                    // a stream can start a beat late: line the lights up with where the song really is
+                    val elapsed = System.currentTimeMillis() - startLocal
+                    if ((checks == 0 && elapsed > 2000) || (checks == 1 && elapsed > 12000)) {
+                        checks++
+                        val songStartLocal = System.currentTimeMillis() - mp.currentPosition
+                        runCatching {
+                            api.post("/api/sequence/sync", JSONObject()
+                                .put("start_at", (songStartLocal + offset + nudge) / 1000.0))
+                        }
+                    }
                     delay(250)
                 }
             }.onFailure {
