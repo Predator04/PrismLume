@@ -2,6 +2,13 @@
 
 What's new in each PrismLume release. The Windows app shows a banner when a new version is out, and **Update now** installs it.
 
+## [2.27.1] - 2026-12-01
+### Fixed
+- **Android app: songs stopped if you left the Song tab.** Switching to Lights during "Syncing with PrismLume…" cancelled the song, so nothing played. Songs now keep playing when you switch tabs, go to the home screen or turn the screen off. A "Playing" notification has a Stop button, and the Lights tab shows the song.
+
+### Changed
+- The Android app is now signed with a permanent key, so future versions install over the old one. **If you installed the 2.27.0 app, uninstall it once before installing this one.**
+
 ## [2.27.0] - 2026-12-01
 ### Added
 - **Android companion app** (`PrismLume.apk` on the release page). Scan the QR code in ⚙️ Settings to connect, then:
