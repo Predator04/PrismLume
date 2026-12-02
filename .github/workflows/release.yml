@@ -43,7 +43,7 @@ jobs:
         run: |
           # --noconsole: runs as a tray app with no console window (matches PrismLume.spec)
           # --collect-all soundcard: it loads C header files at runtime for Windows audio capture
-          pyinstaller --onefile --noconsole --collect-all soundcard --icon icon.ico --add-data "icon.png;assets" --add-data "layout.html;assets" --add-data "setup.html;assets" --add-data "assets;assets" --name PrismLume app.py
+          pyinstaller --onefile --noconsole --collect-all soundcard --icon icon.ico --add-data "icon.png;assets" --add-data "layout.html;assets" --add-data "setup.html;assets" --add-data "studio.html;assets" --add-data "assets;assets" --name PrismLume app.py
       - name: Checksum
         shell: bash
         run: |

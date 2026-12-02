@@ -2,6 +2,14 @@
 
 What's new in each PrismLume release. The Windows app shows a banner when a new version is out, and **Update now** installs it.
 
+## [Unreleased]
+### Added
+- **🎼 Show Studio** (dashboard → 🎼 Studio): make and edit song shows with the song's waveform on the same timeline as the lights.
+  - **New show from a song:** pick an MP3 and PrismLume finds its notes, bangs, drum hits and sections and builds a first draft.
+  - **Lanes:** Sections (click to pick colours, split or merge), Effects (drag to add a chase, chase back, bounce, solid, rainbow, pulse, sparkle or blackout), Bangs (click to add one, or press **B** on the beat while it plays; drag to move, **Del** to remove), and a Lights strip showing exactly what every bulb does.
+  - **Preview:** your house plays along as the song plays. Tick **also on the house** to watch your changes on the real lights before saving.
+  - Undo, and Save to use the show from the dashboard and the phone app.
+
 ## [2.30.0] - 2026-12-01
 ### Added
 - **Watch the show live in the phone app.** The Lights tab now opens with a **Live** panel: your bulbs where they sit on your layout, each glowing in the colour it's showing right now, about 8 times a second. You can watch the chases run and the bangs light the whole house from anywhere.

@@ -655,11 +655,18 @@ SECTION_PALETTES = [
 FINALE = [[255, 0, 0], [255, 140, 0], [255, 255, 0], [0, 255, 40], [0, 200, 255], [0, 60, 255], [180, 0, 255]]
 
 
+# what a Studio effect block can do over a stretch of the song
+BLOCK_KINDS = ("notes", "chase", "chase_back", "bounce", "solid", "rainbow", "pulse", "sparkle", "blackout")
+
+
 class SequenceShow:
     def __init__(self, pts, seq):
         self.n = len(pts)
         # bulbs from left to right on the layout: a note's pitch picks one of them
         self.by_x = sorted(range(self.n), key=lambda i: (pts[i][0], pts[i][1])) if self.n else []
+        self._rank = [0] * self.n
+        for r, i in enumerate(self.by_x):
+            self._rank[i] = r
         self.sections = seq.get("sections") or [{"t": 0, "end": seq.get("duration", 0), "level": 0.6}]
         self.duration = float(seq.get("duration", 0))
         loud = [s["level"] for s in self.sections]
@@ -677,6 +684,11 @@ class SequenceShow:
         if bangs is None:   # sequences made before bangs existed: use the very strongest hits
             bangs = [h for h in seq.get("hits", []) if h.get("v", 0) >= 1.0]
         self.bangs = sorted(bangs, key=lambda e: e["t"])
+        # effect blocks from the Studio: a stretch of the song does something other than notes
+        self.blocks = sorted([b for b in seq.get("blocks", []) if b.get("kind") in BLOCK_KINDS],
+                             key=lambda b: b["t"])
+        self.beat = 60.0 / seq["bpm"] if seq.get("bpm") else 0.5
+        self.pulses = [h["t"] for h in sorted(seq.get("hits", []), key=lambda e: e["t"]) if h.get("v", 0) >= 0.6]
         self.ni = self.bi = 0          # first event that can still be visible
 
     BANG_WHITE = 0.10   # seconds of full white, every bulb
@@ -689,6 +701,58 @@ class SequenceShow:
                 k = i
         return k, self.sections[k]
 
+    def _block(self, t):
+        hit = None
+        for b in self.blocks:
+            if b["t"] > t:
+                break
+            if t < b["end"]:
+                hit = b
+        return hit
+
+    def _block_frame(self, b, t, pal):
+        """What an effect block draws (instead of the notes)."""
+        n, kind, age = self.n, b["kind"], t - b["t"]
+        out = [[0.0, 0.0, 0.0] for _ in range(n)]
+        if kind == "solid":
+            return [list(pal[0]) for _ in range(n)]
+        if kind == "rainbow":
+            return [hsv(r / max(1, n) + t * 0.3) for r in self._rank]
+        if kind in ("chase", "chase_back", "bounce"):
+            step = int(age / (self.beat / 2))                    # one bulb every half beat
+            if kind == "bounce" and n > 1:
+                p = step % (2 * n - 2)
+                pos = p if p < n else 2 * n - 2 - p
+            else:
+                pos = step % n
+                if kind == "chase_back":
+                    pos = n - 1 - pos
+            frac = (age / (self.beat / 2)) - step
+            col = pal[(step // max(1, n)) % len(pal)]
+            out[self.by_x[pos]] = list(col)
+            prev = self.by_x[(pos - 1) % n] if kind == "chase" else self.by_x[(pos + 1) % n]
+            if prev != self.by_x[pos]:
+                out[prev] = scale(col, max(0.0, 0.5 - frac))      # short tail
+            return out
+        if kind == "pulse":                                       # the whole house on every drum hit
+            last = [p for p in self.pulses if p <= t and t - p < 0.6]
+            if last:
+                a = math.exp(-(t - last[-1]) / 0.15)
+                col = pal[len(last) % len(pal)]
+                return [scale(col, a) for _ in range(n)]
+            return out
+        if kind == "sparkle":                                     # each note lights a random bulb
+            for e in self.notes:
+                if e["t"] > t:
+                    break
+                if t - e["t"] < 0.35:
+                    a = 1.0 if t < e["end"] else math.exp(-(t - e["end"]) / 0.05)
+                    bulb = int(_hash01(e["k"], 7) * n) % n
+                    col = pal[e["k"] % len(pal)]
+                    out[bulb] = [max(out[bulb][c], col[c] * a) for c in range(3)]
+            return out
+        return out                                                # blackout
+
     def frame(self, t):
         out = [[0.0, 0.0, 0.0] for _ in range(self.n)]
         if self.n == 0 or t < 0 or t > self.duration:
@@ -697,7 +761,16 @@ class SequenceShow:
         level = sec["level"]
         finale = level >= 0.95 * self.loudest and k >= len(self.sections) // 2
         quiet = level < 0.45
-        pal = FINALE if finale else SECTION_PALETTES[k % len(SECTION_PALETTES)]
+        if sec.get("palette"):                                    # colours picked in the Studio
+            pal = sec["palette"]
+        else:
+            pal = FINALE if finale else SECTION_PALETTES[k % len(SECTION_PALETTES)]
+        block = self._block(t)
+        if block is not None and block["kind"] != "notes":
+            out = self._block_frame(block, t, pal)
+            if block["kind"] == "blackout":
+                return out
+            return self._bangs(out, t, pal)
         # quiet parts: a soft glow so the house never goes fully dark between notes
         if quiet:
             glow = scale(pal[0], 0.10 + 0.04 * math.sin(t * 2.0))
@@ -716,6 +789,9 @@ class SequenceShow:
                 b = e["bulb"]
                 out[b] = [max(out[b][c], col[c] * a) for c in range(3)]
             j += 1
+        return self._bangs(out, t, pal)
+
+    def _bangs(self, out, t, pal):
         # bangs: EVERY bulb full white at full brightness, then sink into the section colour
         while self.bi < len(self.bangs) and self.bangs[self.bi]["t"] < t - 1.0:
             self.bi += 1
