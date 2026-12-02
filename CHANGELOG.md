@@ -3,6 +3,8 @@
 What's new in each PrismLume release. The Windows app shows a banner when a new version is out, and **Update now** installs it.
 
 ## [Unreleased]
+
+## [2.25.0] - 2026-12-01
 ### Added
 - **Countdown by the clock:** see when the lights next switch on and off by themselves, for example "🌇 On 4:26 PM · in 17m" and "🌅 Off tomorrow 6:34 AM · in 14h 25m". It covers sunset/sunrise, your schedules and the hand-on timer, and counts down live. Tap it to open the schedule.
 
@@ -96,7 +98,8 @@ What's new in each PrismLume release. The Windows app shows a banner when a new 
 - Security and reliability fixes from a full code review, including stored cross-site scripting, a forgeable PIN cookie and cross-site requests.
 - Sunset automation in time zones where sunset falls after midnight UTC.
 
-[Unreleased]: https://github.com/Predator04/PrismLume/compare/v2.24.4...HEAD
+[Unreleased]: https://github.com/Predator04/PrismLume/compare/v2.25.0...HEAD
+[2.25.0]: https://github.com/Predator04/PrismLume/releases/tag/v2.25.0
 [2.24.4]: https://github.com/Predator04/PrismLume/releases/tag/v2.24.4
 [2.24.3]: https://github.com/Predator04/PrismLume/releases/tag/v2.24.3
 [2.24.2]: https://github.com/Predator04/PrismLume/releases/tag/v2.24.2
