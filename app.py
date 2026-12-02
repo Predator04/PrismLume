@@ -816,11 +816,15 @@ def _run_show(ip_list, effect, colors, step_ms):
     """Drive a frame-based show from shows.py at ~14 fps, only sending colours that changed.
     The speed slider scales show time (400 ms = normal speed)."""
     is_song = effect == "songsync"          # a song played by the phone app (beat map, not live audio)
-    show = shows.SHOWS["musicsync" if is_song else effect](_bulb_positions(ip_list), colors)
+    is_seq = effect == "sequence"           # a song choreographed note by note (sequences/*.json)
+    if is_seq:
+        show = shows.SequenceShow(_bulb_positions(ip_list), SEQ_NOW["seq"])
+    else:
+        show = shows.SHOWS["musicsync" if is_song else effect](_bulb_positions(ip_list), colors)
     is_music = getattr(show, "MUSIC", False) and not is_song
     # music runs in real time and refreshes faster so beats land on time
-    speed = 1.0 if (is_music or is_song) else _show_speed(step_ms)
-    tick = 0.04 if (is_music or is_song) else 0.07
+    speed = 1.0 if (is_music or is_song or is_seq) else _show_speed(step_ms)
+    tick = 0.04 if (is_music or is_song) else 0.03 if is_seq else 0.07
     if is_music:
         music.LISTENER.acquire()
     try:
@@ -833,7 +837,13 @@ def _run_show(ip_list, effect, colors, step_ms):
             now = time.monotonic()
             t += (now - last) * speed
             last = now
-            if is_song:
+            if is_seq:
+                st = time.time() - SEQ_NOW["start_at"]
+                if st > show.duration + 0.5:
+                    _log(f"song show finished: {SEQ_NOW['title']}")
+                    break
+                frame = show.frame(st)
+            elif is_song:
                 snap = _song_snapshot()
                 if snap["ended"]:
                     _log("song show finished")
@@ -908,9 +918,79 @@ def api_music_song():
 @app.route("/api/music/song/stop", methods=["POST"])
 def api_music_song_stop():
     SONG.update(duration=0.0)
-    if _effect_name == "songsync":
+    if _effect_name in ("songsync", "sequence"):
         _effect_stop.set()
     return jsonify(stopped=True)
+
+
+# ---- song shows choreographed note by note: <data>/sequences/<name>.json (+ <name>.mp3) ----
+# Made with scripts/sequence_song.py. The song file stays on this PC: it's only played back here.
+SEQ_NOW = {"seq": None, "name": "", "title": "", "start_at": 0.0}
+_SEQ_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,60}$")
+
+
+def _seq_dir():
+    return os.path.join(BASE_DIR, "sequences")
+
+
+def _load_sequence(name):
+    if not _SEQ_NAME.match(name or ""):
+        return None
+    try:
+        with open(os.path.join(_seq_dir(), name + ".json"), encoding="utf-8") as f:
+            seq = json.load(f)
+        return seq if isinstance(seq.get("notes"), list) and float(seq.get("duration", 0)) > 0 else None
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+@app.route("/api/sequences")
+def api_sequences():
+    out = []
+    try:
+        names = sorted(f[:-5] for f in os.listdir(_seq_dir()) if f.endswith(".json"))
+    except OSError:
+        names = []
+    for name in names:
+        seq = _load_sequence(name)
+        if seq:
+            out.append({"name": name, "title": str(seq.get("title") or name)[:80],
+                        "duration": seq["duration"], "bpm": seq.get("bpm", 0), "notes": len(seq["notes"]),
+                        "audio": os.path.exists(os.path.join(_seq_dir(), name + ".mp3"))})
+    return jsonify(out)
+
+
+@app.route("/api/sequence/<name>/audio")
+def api_sequence_audio(name):
+    from flask import send_file
+    path = os.path.join(_seq_dir(), name + ".mp3")
+    if not _SEQ_NAME.match(name) or not os.path.exists(path):
+        return jsonify(error="no song file for that show"), 404
+    return send_file(path, mimetype="audio/mpeg", conditional=True)
+
+
+@app.route("/api/sequence/play", methods=["POST"])
+def api_sequence_play():
+    """{name, start_at?}: start_at is when the song starts, in this server's clock (the page or
+    phone plays the song itself and asks for the lights to start at the same moment)."""
+    body = request.get_json(force=True) or {}
+    seq = _load_sequence(str(body.get("name", "")))
+    if not seq:
+        return jsonify(error="no song show by that name"), 404
+    try:
+        start_at = float(body.get("start_at", time.time() + 1.5))
+    except (TypeError, ValueError):
+        return jsonify(error="start_at must be a number"), 400
+    if not -5 < start_at - time.time() < 60:
+        return jsonify(error="start_at must be within a minute of now"), 400
+    ips = _ordered_ips()
+    if not ips:
+        return jsonify(error="no lights set up"), 400
+    SEQ_NOW.update(seq=seq, name=body["name"], title=str(seq.get("title") or body["name"])[:80], start_at=start_at)
+    _party_stop.set()
+    _log(f"song show: {SEQ_NOW['title']} ({len(seq['notes'])} notes, {seq['duration']:.0f}s)")
+    start_effect(ips, "sequence", [[255, 0, 0]], 400)
+    return jsonify(ok=True, starts_in=round(start_at - time.time(), 2), title=SEQ_NOW["title"])
 
 
 @app.route("/api/music/status")
@@ -1440,7 +1520,7 @@ def _run_effect(ip_list, effect, colors, step_ms):
             t += 0.06
             _effect_stop.wait(max(step_ms, 60) / 1000.0)
 
-    elif effect in shows.SHOWS or effect == "songsync":
+    elif effect in shows.SHOWS or effect in ("songsync", "sequence"):
         _run_show(ip_list, effect, colors, step_ms)
 
     elif effect in ("gradient", "solid"):
@@ -1933,7 +2013,7 @@ def start_effect(ips, effect, colors, step_ms):
     colors = _clean_colors(colors)
     step_ms = _clean_step(step_ms)
     ips = [ip for ip in (ips or []) if isinstance(ip, str)]
-    if effect not in EFFECTS and effect != "songsync":   # songsync: started only by /api/music/song
+    if effect not in EFFECTS and effect not in ("songsync", "sequence"):   # started only by their own APIs
         effect = "chase"
     # one effect at a time: HTTP handlers, the party loop, the scheduler and automation all call this
     with _effect_lock:
@@ -1975,8 +2055,12 @@ def api_effect_start():
 def api_effect_status():
     """What's running right now, so the page shows the right Start/Stop state after a reload."""
     running = bool(_effect_thread and _effect_thread.is_alive() and not _effect_stop.is_set())
+    song = None
+    if running and _effect_name == "sequence":
+        song = {"title": SEQ_NOW["title"], "at": round(time.time() - SEQ_NOW["start_at"], 3),
+                "duration": SEQ_NOW["seq"]["duration"]}
     return jsonify(running=running, effect=_effect_name if running else None,
-                   party=PARTY_NOW.get("theme"))
+                   party=PARTY_NOW.get("theme"), song=song)
 
 
 @app.route("/api/effect/stop", methods=["POST"])

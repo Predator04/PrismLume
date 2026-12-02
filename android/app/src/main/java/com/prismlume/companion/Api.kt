@@ -51,11 +51,20 @@ class Api(private val base: String) {
         if (CookieHandler.getDefault() == null) CookieHandler.setDefault(CookieManager())
     }
 
-    suspend fun get(path: String, timeoutMs: Int = 6000): JSONObject = request("GET", path, null, timeoutMs)
+    suspend fun get(path: String, timeoutMs: Int = 6000): JSONObject =
+        runCatching { JSONObject(request("GET", path, null, timeoutMs)) }.getOrElse {
+            if (it is ApiException) throw it else JSONObject()
+        }
+    suspend fun getArray(path: String, timeoutMs: Int = 6000): JSONArray =
+        runCatching { JSONArray(request("GET", path, null, timeoutMs)) }.getOrElse {
+            if (it is ApiException) throw it else JSONArray()
+        }
     suspend fun post(path: String, body: JSONObject = JSONObject(), timeoutMs: Int = 8000): JSONObject =
-        request("POST", path, body, timeoutMs)
+        runCatching { JSONObject(request("POST", path, body, timeoutMs)) }.getOrElse {
+            if (it is ApiException) throw it else JSONObject()
+        }
 
-    private suspend fun request(method: String, path: String, body: JSONObject?, timeoutMs: Int): JSONObject =
+    private suspend fun request(method: String, path: String, body: JSONObject?, timeoutMs: Int): String =
         withContext(Dispatchers.IO) {
             if (base.isEmpty()) throw ApiException("Set your PrismLume address first")
             val c = (URL(base + path).openConnection() as HttpURLConnection).apply {
@@ -73,10 +82,12 @@ class Api(private val base: String) {
                 val code = c.responseCode
                 val text = (if (code in 200..299) c.inputStream else c.errorStream)
                     ?.bufferedReader()?.use { it.readText() } ?: ""
-                val json = runCatching { JSONObject(text) }.getOrElse { JSONObject() }
                 if (code == 401) throw ApiException("PIN required — enter your PrismLume PIN in Settings")
-                if (code !in 200..299) throw ApiException(json.optString("error", "HTTP $code"))
-                json
+                if (code !in 200..299) {
+                    val err = runCatching { JSONObject(text).optString("error") }.getOrNull()
+                    throw ApiException(if (err.isNullOrEmpty()) "HTTP $code" else err)
+                }
+                text
             } catch (e: ApiException) {
                 throw e
             } catch (e: Exception) {

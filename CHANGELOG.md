@@ -2,6 +2,11 @@
 
 What's new in each PrismLume release. The Windows app shows a banner when a new version is out, and **Update now** installs it.
 
+## [Unreleased]
+### Added
+- **Song shows, choreographed note by note.** A song is turned into a light sequence: every note lights one bulb at its pitch (low notes left, high notes right), so fast runs race across the house. Big drum hits flash the whole house, and each part of the song gets its own colours. Pick one from **🎻 Song show…** on the dashboard and the PC plays the song with the lights in sync, or play the same song in the phone app's Song tab. Make one with `python scripts/sequence_song.py song.mp3 <data>/sequences/<name>.json`, and put `<name>.mp3` next to it for PC playback. The song file stays on your PC.
+- **▶ Resume** after Stop: brings back the last party theme or effect with one tap, on the dashboard and in the phone app.
+
 ## [2.27.2] - 2026-12-01
 ### Fixed
 - **Fewer false "bulb offline" alerts on your phone.** Bulbs that drop off Wi-Fi for a minute or two and come back no longer send alerts. The phone now hears about a bulb only after 5 minutes of silence, and gets "back online" only after an "offline" alert. The dashboard still shows a bulb offline after about 90 seconds.

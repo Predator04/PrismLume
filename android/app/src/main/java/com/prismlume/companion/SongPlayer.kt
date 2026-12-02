@@ -102,16 +102,25 @@ object SongPlayer {
                 val offset = api.clockOffsetMs()                         // server time = phone time + offset
                 val startLocal = System.currentTimeMillis() + 2000        // 2 s to get everything ready
                 val startServer = (startLocal + offset + prefs.syncNudgeMs) / 1000.0
-                val body = JSONObject().put("title", title).put("duration", m.durationS)
-                    .put("beats", JSONArray(m.beats)).put("energy", JSONArray(m.energy))
-                    .put("step", m.stepS).put("start_at", startServer)
-                api.post("/api/music/song", body, 15000)
+                // a song show made for this song on the PC (same length)? use it: note by note
+                val match = runCatching { api.getArray("/api/sequences").objects() }.getOrDefault(emptyList())
+                    .firstOrNull { kotlin.math.abs(it.optDouble("duration") - m.durationS) < 1.5 }
+                if (match != null) {
+                    api.post("/api/sequence/play", JSONObject().put("name", match.getString("name"))
+                        .put("start_at", startServer), 15000)
+                } else {
+                    val body = JSONObject().put("title", title).put("duration", m.durationS)
+                        .put("beats", JSONArray(m.beats)).put("energy", JSONArray(m.energy))
+                        .put("step", m.stepS).put("start_at", startServer)
+                    api.post("/api/music/song", body, 15000)
+                }
                 delay(maxOf(0, startLocal - System.currentTimeMillis()))
                 mp.setOnCompletionListener { finish(ctx, "Song finished") }
                 mp.start()
                 syncing = false
                 playing = true
-                message = "▶ Playing — the lights follow the beat"
+                message = if (match != null) "▶ Playing the ${match.optString("title")} light show"
+                          else "▶ Playing — the lights follow the beat"
                 while (isActive && playing) {
                     played = runCatching { mp.currentPosition / 1000f / m.durationS.toFloat() }.getOrDefault(played)
                     delay(250)
