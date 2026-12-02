@@ -2,6 +2,11 @@
 
 What's new in each PrismLume release. The Windows app shows a banner when a new version is out, and **Update now** installs it.
 
+## [2.30.0] - 2026-12-01
+### Added
+- **Watch the show live in the phone app.** The Lights tab now opens with a **Live** panel: your bulbs where they sit on your layout, each glowing in the colour it's showing right now, about 8 times a second. You can watch the chases run and the bangs light the whole house from anywhere.
+- **The phone app updates itself.** When a new version is out, an **⬆ Update** card appears on the Lights tab, and **Settings → App update** has **Check for updates**. The app downloads the new version from GitHub, checks it against the release's published checksum, and opens Android's installer: tap **Install**. The first time, Android asks you to allow PrismLume to install apps, and Google Play Protect may ask to scan it. Tap **Scan app**, then **Install**.
+
 ## [2.29.0] - 2026-12-01
 ### Changed
 - **Song shows hit harder.** The big bangs, where the whole band slams at once, now light **every bulb full white at full brightness**, then fade quickly into the section's colour. The chases are crisp: each note's bulb is fully on until the next note, then cuts off, with no other flashing to wash them out. Wizards in Winter has 148 bangs. Song shows made earlier: run `scripts/sequence_song.py` again to get their bangs.
