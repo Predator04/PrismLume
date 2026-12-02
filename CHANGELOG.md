@@ -2,7 +2,7 @@
 
 What's new in each PrismLume release. The Windows app shows a banner when a new version is out, and **Update now** installs it.
 
-## [Unreleased]
+## [2.31.0] - 2026-12-01
 ### Added
 - **🎼 Show Studio** (dashboard → 🎼 Studio): make and edit song shows with the song's waveform on the same timeline as the lights.
   - **New show from a song:** pick an MP3 and PrismLume finds its notes, bangs, drum hits and sections and builds a first draft.
