@@ -23,7 +23,7 @@ from flask import Flask, jsonify, request, session, render_template_string
 app = Flask(__name__)
 
 API_BASE = "https://developer-api.govee.com"
-VERSION = "2.27.1"
+VERSION = "2.27.2"
 BUILD_DATE = "2026-11-30"
 
 # config/data dir vs bundled resource dir (PyInstaller onefile + Docker friendly)
@@ -594,6 +594,9 @@ def lan_kelvin(ip, k):
 # ---- reachability / offline indicator (throttled background probe) ----
 ONLINE = {}  # {ip: bool}
 _offline_count = {}  # {ip: consecutive missed checks}
+_first_miss = {}     # {ip: when it stopped answering}
+_offline_alerted = set()   # bulbs we've sent an "offline" alert for
+_ALERT_AFTER_S = 300  # phone alert only for real outages: Wi-Fi bulbs blip out for a minute or two
 _OFFLINE_AFTER = 3   # missed checks (30 s apart) before a bulb shows offline / counts as unplugged
 _online_thread = None
 _online_thread_lock = threading.Lock()
@@ -667,11 +670,18 @@ def _online_loop():
                 # show "offline" only after three missed checks (~90 s): Wi-Fi bulbs go quiet now and then
                 ONLINE[ip] = now_up or misses + 1 < _OFFLINE_AFTER
                 name = NAMES.get(next((d for d, i in LAN_MAP.items() if i == ip), ""), ip)
-                if not now_up and misses + 1 == _OFFLINE_AFTER:
-                    _event("offline", f"💡 {name} is offline", "It hasn't answered for over a minute. "
-                           "Check it has power and Wi-Fi.", key=f"offline:{ip}")
+                if now_up:
+                    _first_miss.pop(ip, None)
+                    if ip in _offline_alerted:
+                        _offline_alerted.discard(ip)
+                        _event("online", f"💡 {name} is back online", "", key=f"online:{ip}")
+                else:
+                    since = _first_miss.setdefault(ip, time.time())
+                    if ip not in _offline_alerted and time.time() - since >= _ALERT_AFTER_S:
+                        _offline_alerted.add(ip)
+                        _event("offline", f"💡 {name} is offline", "It hasn't answered for 5 minutes. "
+                               "Check it has power and Wi-Fi.", key=f"offline:{ip}")
                 if now_up and misses >= _OFFLINE_AFTER:
-                    _event("online", f"💡 {name} is back online", "", key=f"online:{ip}")
                     # a bulb was unplugged / lost power and just came back: smart bulbs power up ON,
                     # so put it straight back into whatever state it should be in right now
                     try:

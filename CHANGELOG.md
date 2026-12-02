@@ -2,6 +2,10 @@
 
 What's new in each PrismLume release. The Windows app shows a banner when a new version is out, and **Update now** installs it.
 
+## [2.27.2] - 2026-12-01
+### Fixed
+- **Fewer false "bulb offline" alerts on your phone.** Bulbs that drop off Wi-Fi for a minute or two and come back no longer send alerts. The phone now hears about a bulb only after 5 minutes of silence, and gets "back online" only after an "offline" alert. The dashboard still shows a bulb offline after about 90 seconds.
+
 ## [2.27.1] - 2026-12-01
 ### Fixed
 - **Android app: songs stopped if you left the Song tab.** Switching to Lights during "Syncing with PrismLume…" cancelled the song, so nothing played. Songs now keep playing when you switch tabs, go to the home screen or turn the screen off. A "Playing" notification has a Stop button, and the Lights tab shows the song.
