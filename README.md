@@ -32,7 +32,8 @@ It runs on a Windows PC (a small tray app) or a home server/NAS (Docker), and yo
 - Everything runs on the server, so parties keep going with your phone in your pocket.
 
 **🌇 Set it and forget it**
-- **Dusk to dawn.** Lights on at sunset, off at sunrise, worked out from your ZIP code.
+- **Dusk to dawn, or until bedtime.** Lights on at sunset, off at sunrise or at a time you pick (for example 11 PM), worked out from your ZIP code. A live countdown next to the clock shows when they next come on and go off.
+- **Weather next to the clock,** with a heads-up if rain or snow is likely before the show ends.
 - **It stays that way.** If a bulb gets unplugged and comes back during the day, or the PC restarts, PrismLume puts it right. If you switch lights on by hand during the day, they stay on for a time you choose (default 1 hour), then go off.
 - **Schedules** run any effect at a set time. **Scenes** save a look you can recall in one tap. **Trigger URLs** work with Siri Shortcuts, Stream Deck or Home Assistant.
 
@@ -129,6 +130,7 @@ PrismLume runs entirely on your network. It has **no accounts, no analytics and 
 | GitHub | When the dashboard opens | To check for a new version |
 | sunrise-sunset.org | Once a day, if sunset automation is on | Today's sunrise and sunset for your location |
 | zippopotam.us | When you enter a ZIP code | To turn the ZIP into a location |
+| open-meteo.com | Every 15 minutes while the dashboard is open, if sunset automation is on | The weather next to the clock (no account or key) |
 | Govee's API | Only if you add an API key | To fetch your bulbs' names |
 
 ---

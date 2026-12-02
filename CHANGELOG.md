@@ -3,6 +3,9 @@
 What's new in each PrismLume release. The Windows app shows a banner when a new version is out, and **Update now** installs it.
 
 ## [Unreleased]
+### Added
+- **Turn the show off at a set time.** In ⏰ Schedule, choose when tonight's show ends: sunrise (all night, as before) or 9 PM through 2 AM. The countdown by the clock shows "🌙 Off 11:00 PM · in …".
+- **Weather next to the clock:** the temperature and conditions where your lights are, with a heads-up like "🌧️ 48% 5:00 PM" when rain or snow is likely before the show ends. Choose °F or °C in ⚙️ Settings. Uses Open-Meteo (free, no account).
 
 ## [2.25.0] - 2026-12-01
 ### Added

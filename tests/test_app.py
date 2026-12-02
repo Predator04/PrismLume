@@ -80,7 +80,7 @@ def test_settings_port_validation(client, app_module):
         r = client.post("/api/settings", json={"port": 18555, "allowed_hosts": "a.example.com, b.example.com"})
         assert r.status_code == 200 and r.get_json()["restarting"] and restarted
         assert app_module.SETTINGS == {"port": 18555, "allowed_hosts": ["a.example.com", "b.example.com"],
-                                       "manual_minutes": 60}
+                                       "manual_minutes": 60, "temp_unit": "F"}
     finally:
         app_module.threading.Timer = threading.Timer
 

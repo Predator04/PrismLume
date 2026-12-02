@@ -293,12 +293,15 @@ def _v_automation(d):
     for k in ("zip", "city", "state"):
         if isinstance(d.get(k), str):
             out[k] = d[k][:60]
+    # "Turn off at": "" = sunrise, otherwise HH:MM (24 h)
+    t = d.get("off_time", out.get("off_time", ""))
+    out["off_time"] = t if isinstance(t, str) and re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", t) else ""
     return out
 
 
 AUTOMATION_DEFAULTS = {"enabled": False, "lat": 36.1699, "lon": -115.1398, "on_at_sunset": True,
                        "off_at_sunrise": True, "theme": "", "effect": "solid",
-                       "colors": [[255, 200, 120]], "step_ms": 400}
+                       "colors": [[255, 200, 120]], "step_ms": 400, "off_time": ""}
 
 
 # ---- settings (port, extra allowed host names) ----
@@ -309,7 +312,8 @@ def _v_settings(d):
     hosts = [h.strip().lower()[:100] for h in (d.get("allowed_hosts") or []) if isinstance(h, str) and h.strip()]
     mm = d.get("manual_minutes", 60)
     mm = int(mm) if isinstance(mm, (int, float)) and not isinstance(mm, bool) else 60
-    return {"port": port, "allowed_hosts": hosts[:20], "manual_minutes": max(0, min(mm, 720))}
+    unit = d.get("temp_unit") if d.get("temp_unit") in ("F", "C") else "F"
+    return {"port": port, "allowed_hosts": hosts[:20], "manual_minutes": max(0, min(mm, 720)), "temp_unit": unit}
 
 
 SETTINGS = _load_json("settings.json", _v_settings({}), _v_settings)
@@ -2651,15 +2655,29 @@ _manual_override = False    # you turned lights on by hand during the day: don't
 _last_enforce = 0.0
 
 
+def _off_minute(sr, ss):
+    """Minute of day the show turns off: the "Turn off at" time if one is set (and it's at night),
+    otherwise sunrise."""
+    t = AUTOMATION.get("off_time") or ""
+    if re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", t):
+        m = int(t[:2]) * 60 + int(t[3:])
+        daytime = (sr <= m < ss) if ss > sr else not (ss <= m < sr)
+        if not daytime:          # an off time in the middle of the day makes no sense: use sunrise
+            return m
+    return sr
+
+
 def _is_night():
-    """True/False from today's sunrise/sunset, or None if they aren't known yet."""
+    """True while the lights should be on: from sunset until the off time (sunrise, or the
+    "Turn off at" time). False outside that window, None if sun times aren't known yet."""
     sr, ss = _get_sun_times(AUTOMATION.get("lat"), AUTOMATION.get("lon"))
     if sr is None or ss is None:
         return None
+    end = _off_minute(sr, ss)
     now = time.localtime()
     cur = now.tm_hour * 60 + now.tm_min
-    # in UTC (e.g. Docker with no TZ) sunset can land after midnight, i.e. ss < sr
-    return ((cur >= ss) or (cur < sr)) if ss > sr else (ss <= cur < sr)
+    # the window can wrap past midnight (off at sunrise or 1 AM; or sunset after midnight in UTC)
+    return (ss <= cur < end) if ss < end else (cur >= ss or cur < end)
 
 
 def _show_running():
@@ -2789,7 +2807,8 @@ def _check_automation():
         _auto_on = False
         _manual_override = False
         _last_enforce = time.time()      # the full "off" below counts as this morning's enforcement
-        _log("automation: sunrise — turning off")
+        _log("automation: " + (f"show ends ({AUTOMATION['off_time']})" if AUTOMATION.get("off_time") else "sunrise")
+             + " — turning off")
         _party_stop.set()
         _effect_stop.set()
         # join the effect thread so no late color command lands after the off
@@ -2816,8 +2835,10 @@ def _next_events(now=None):
     if AUTOMATION.get("enabled"):
         sr, ss = _get_sun_times(AUTOMATION.get("lat"), AUTOMATION.get("lon"))
         if sr is not None and ss is not None:
+            off_m = _off_minute(sr, ss)
             for want, minute, kind, label in (("on_at_sunset", ss, "on", "Sunset"),
-                                              ("off_at_sunrise", sr, "off", "Sunrise")):
+                                              ("off_at_sunrise", off_m, "off",
+                                               "Sunrise" if off_m == sr else "Show ends")):
                 if AUTOMATION.get(want):
                     at = _at_minute(0, minute)
                     if at <= now:
@@ -2848,6 +2869,82 @@ def _next_events(now=None):
     return ev
 
 
+# ---- weather (Open-Meteo: free, no account or key) ----
+_WMO = {0: ("Clear", "☀️"), 1: ("Mostly clear", "🌤️"), 2: ("Partly cloudy", "⛅"), 3: ("Cloudy", "☁️"),
+        45: ("Fog", "🌫️"), 48: ("Fog", "🌫️"), 51: ("Light drizzle", "🌦️"), 53: ("Drizzle", "🌦️"),
+        55: ("Heavy drizzle", "🌧️"), 56: ("Freezing drizzle", "🌧️"), 57: ("Freezing drizzle", "🌧️"),
+        61: ("Light rain", "🌦️"), 63: ("Rain", "🌧️"), 65: ("Heavy rain", "🌧️"), 66: ("Freezing rain", "🌧️"),
+        67: ("Freezing rain", "🌧️"), 71: ("Light snow", "🌨️"), 73: ("Snow", "🌨️"), 75: ("Heavy snow", "❄️"),
+        77: ("Snow grains", "🌨️"), 80: ("Showers", "🌦️"), 81: ("Showers", "🌧️"), 82: ("Heavy showers", "⛈️"),
+        85: ("Snow showers", "🌨️"), 86: ("Snow showers", "❄️"), 95: ("Thunderstorm", "⛈️"),
+        96: ("Thunderstorm, hail", "⛈️"), 99: ("Thunderstorm, hail", "⛈️")}
+_weather_cache = {"at": 0.0, "key": None, "data": None}
+
+
+def _wet_kind(code):
+    if code in (71, 73, 75, 77, 85, 86):
+        return "snow"
+    if 51 <= code <= 67 or 80 <= code <= 82 or code >= 95:
+        return "rain"
+    return None
+
+
+def _weather_summary(raw, unit, show_until=None, now=None):
+    """Current conditions plus the first hour of likely rain/snow before the show ends."""
+    now = time.time() if now is None else now
+    cur = raw.get("current") or {}
+    code = int(cur.get("weather_code", 0) or 0)
+    text, icon = _WMO.get(code, ("", "🌡️"))
+    if code in (0, 1) and not cur.get("is_day", 1):
+        icon = "🌙"
+    out = {"temp": round(cur.get("temperature_2m", 0)), "unit": unit, "text": text, "icon": icon,
+           "wind": round(cur.get("wind_speed_10m", 0) or 0), "wind_unit": "mph" if unit == "F" else "km/h",
+           "alert": None}
+    h = raw.get("hourly") or {}
+    until = show_until or now + 12 * 3600
+    for t, p, c in zip(h.get("time") or [], h.get("precipitation_probability") or [], h.get("weather_code") or []):
+        if t + 3600 <= now or t > until:
+            continue
+        kind = _wet_kind(int(c or 0))
+        if (p or 0) >= 40 or (kind and (p or 0) >= 25):
+            out["alert"] = {"kind": kind or "rain", "at": max(t, now), "prob": int(p or 0),
+                            "text": _WMO.get(int(c or 0), ("", ""))[0]}
+            break
+    return out
+
+
+@app.route("/api/weather")
+def api_weather():
+    """Weather at the sunset-automation location, and a heads-up if rain or snow is likely
+    before tonight's show ends (H6008-style bulbs aren't rain-rated)."""
+    lat, lon = AUTOMATION.get("lat"), AUTOMATION.get("lon")
+    if lat is None or lon is None:
+        return jsonify(error="set your ZIP code in ⏰ Schedule first"), 404
+    unit = SETTINGS.get("temp_unit", "F")
+    key = (round(float(lat), 2), round(float(lon), 2), unit)
+    now = time.time()
+    if not (_weather_cache["data"] and _weather_cache["key"] == key and now - _weather_cache["at"] < 900):
+        err = None
+        for _try in range(2):     # the first connection is sometimes slow to set up: try twice
+            try:
+                r = requests.get("https://api.open-meteo.com/v1/forecast", timeout=8, params={
+                    "latitude": lat, "longitude": lon, "timezone": "auto", "timeformat": "unixtime",
+                    "current": "temperature_2m,weather_code,wind_speed_10m,is_day",
+                    "hourly": "precipitation_probability,weather_code", "forecast_hours": 18,
+                    "temperature_unit": "fahrenheit" if unit == "F" else "celsius",
+                    "wind_speed_unit": "mph" if unit == "F" else "kmh"})
+                r.raise_for_status()
+                _weather_cache.update(at=now, key=key, data=r.json())
+                err = None
+                break
+            except Exception as e:
+                err = e
+        if err is not None and not _weather_cache["data"]:
+            return jsonify(error=f"weather unavailable ({err.__class__.__name__})"), 503
+    off = next((e for e in _next_events(now) if e["kind"] == "off"), None)
+    return jsonify(_weather_summary(_weather_cache["data"], unit, off["at"] if off else None, now))
+
+
 @app.route("/api/next")
 def api_next():
     """When the lights next switch on and off by themselves (for the countdown by the clock)."""
@@ -2876,9 +2973,12 @@ def api_automation_set():
     global AUTOMATION
     body = request.get_json(force=True) or {}
     merged = dict(AUTOMATION)
-    for k in ("enabled", "lat", "lon", "on_at_sunset", "off_at_sunrise", "theme", "effect", "colors", "step_ms", "zip", "city", "state"):
+    for k in ("enabled", "lat", "lon", "on_at_sunset", "off_at_sunrise", "theme", "effect", "colors", "step_ms",
+              "zip", "city", "state", "off_time"):
         if k in body:
             merged[k] = body[k]
+    if body.get("off_time"):
+        merged["off_at_sunrise"] = True      # picking an off time means "do turn them off"
     AUTOMATION = _v_automation(merged)
     _write_json(os.path.join(BASE_DIR, "automation.json"), AUTOMATION)
     return jsonify(saved=True, automation=AUTOMATION)
@@ -3220,7 +3320,7 @@ def api_settings():
     port = _current_port()
     return jsonify(port=port, saved_port=SETTINGS.get("port"), env_port=os.environ.get("PORT") or None,
                    allowed_hosts=SETTINGS.get("allowed_hosts", []), note=PORT_NOTE,
-                   manual_minutes=_manual_minutes(),
+                   manual_minutes=_manual_minutes(), temp_unit=SETTINGS.get("temp_unit", "F"),
                    docker=os.path.exists("/.dockerenv"),
                    links=[{"kind": a["kind"], "url": f"http://{a['ip']}:{port}"} for a in _lan_addresses()])
 
@@ -3253,6 +3353,9 @@ def api_settings_save():
         if isinstance(hosts, str):
             hosts = [h for h in re.split(r"[\s,]+", hosts) if h]
         new["allowed_hosts"] = hosts
+    if body.get("temp_unit") in ("F", "C"):
+        new["temp_unit"] = body["temp_unit"]
+        _weather_cache.update(at=0.0)
     if "manual_minutes" in body:
         try:
             new["manual_minutes"] = int(body["manual_minutes"])

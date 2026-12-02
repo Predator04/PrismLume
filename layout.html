@@ -572,6 +572,8 @@
   .next-chip.off{ background:rgba(120,170,255,0.12); border-color:rgba(120,170,255,0.35); color:#bcd3ff; }
   .next-chip .cd{ font-variant-numeric:tabular-nums; opacity:.9; margin-left:4px; }
   .next-chip.soon{ box-shadow:0 0 0 2px rgba(255,200,80,0.45); }
+  .next-chip.wx{ background:rgba(255,255,255,0.06); border-color:var(--stroke); color:var(--ink); }
+  .next-chip.wx.alert{ background:rgba(90,150,255,0.18); border-color:rgba(120,170,255,0.6); color:#d6e6ff; }
   .sim-status{ text-align:center; font-size:11px; color:var(--ink-faint); margin-bottom:8px; }
 
   .field{
@@ -733,6 +735,7 @@
     <h1>PrismLume <small>Light Layout <span id="appVer" style="opacity:.65"></span></small></h1>
   </div>
   <div class="clock" id="clock">--:-- --</div>
+  <button class="next-chip wx" id="weatherChip" style="display:none" onclick="openSched()"></button>
   <button class="next-chip" id="nextOn" style="display:none" onclick="openSched()" aria-live="polite"></button>
   <button class="next-chip off" id="nextOff" style="display:none" onclick="openSched()" aria-live="polite"></button>
   <span class="hint" id="hint">drag bulbs to reorder the chain · effects run along it</span>
@@ -895,7 +898,7 @@
 
     <div class="dusk-card">
       <div class="dusk-row">
-        <span class="label"><span class="emoji">🌇</span> Auto: on at sunset · off at sunrise</span>
+        <span class="label"><span class="emoji">🌇</span> <span id="duskLabel">Auto: on at sunset · off at sunrise</span></span>
         <span style="flex:1"></span>
         <input id="zipInput" placeholder="ZIP code">
         <select id="duskTheme" onchange="saveDuskTheme()">
@@ -909,6 +912,22 @@
           <option value="show">🎆 Show</option>
         </select>
         <button id="duskBtn" class="small off" onclick="toggleDusk()" data-tip="Turn sunset/sunrise automation on or off">Enable</button>
+      </div>
+      <div class="dusk-row" style="margin-top:8px;">
+        <span class="label"><span class="emoji">🌙</span> Turn the show off at</span>
+        <span style="flex:1"></span>
+        <select id="duskOff" onchange="saveDuskOff()" aria-label="Turn the show off at" data-tip="When tonight's show should end">
+          <option value="">🌅 Sunrise (all night)</option>
+          <option value="21:00">9:00 PM</option>
+          <option value="21:30">9:30 PM</option>
+          <option value="22:00">10:00 PM</option>
+          <option value="22:30">10:30 PM</option>
+          <option value="23:00">11:00 PM</option>
+          <option value="23:30">11:30 PM</option>
+          <option value="00:00">12:00 midnight</option>
+          <option value="01:00">1:00 AM</option>
+          <option value="02:00">2:00 AM</option>
+        </select>
       </div>
       <div id="duskInfo"></div>
     </div>
@@ -947,6 +966,13 @@
       <button onclick="saveManual()">Save</button>
     </div>
     <div id="setManualNote" class="set-note"></div>
+
+    <div class="modal-sub" style="margin-top:16px;"><b>🌡️ Weather</b> — shown next to the clock for your sunset-automation location, with a heads-up if rain or snow is likely before the show ends.</div>
+    <div class="set-row">
+      <select id="setUnit" aria-label="Temperature unit" onchange="saveUnit()">
+        <option value="F">°F (Fahrenheit)</option><option value="C">°C (Celsius)</option>
+      </select>
+    </div>
 
     <div class="modal-sub" style="margin-top:16px;"><b>🔌 Port</b> — the number at the end of the address. Pick a fixed one so your phone bookmark never changes. PrismLume restarts to apply it (the lights pause for a few seconds).</div>
     <div class="set-row">
@@ -2548,6 +2574,10 @@ async function loadAutomation(){
     btn.className = a.enabled ? 'small' : 'small off';
     document.getElementById('zipInput').value = a.zip || '';
     document.getElementById('duskTheme').value = a.theme || '';
+    const offSel = document.getElementById('duskOff'), off = a.off_time || '';
+    if(off && ![...offSel.options].some(o => o.value === off)){ const o = document.createElement('option'); o.value = off; o.textContent = to12(off); offSel.appendChild(o); }
+    offSel.value = off;
+    document.getElementById('duskLabel').textContent = 'Auto: on at sunset · off at ' + (off ? to12(off) : 'sunrise');
     const loc = a.city ? `${a.city}, ${a.state || ''}` : (a.lat ? `${a.lat.toFixed(2)}, ${a.lon.toFixed(2)}` : 'set your ZIP code');
     document.getElementById('duskInfo').textContent = loc + (a.sunset ? ` · sunset ${a.sunset} · sunrise ${a.sunrise}` : '');
   }catch(e){}
@@ -2570,6 +2600,12 @@ async function toggleDusk(){
   await fetch('/api/automation', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(a)});
   loadAutomation();
 }
+async function saveDuskOff(){
+  await fetch('/api/automation', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({off_time: document.getElementById('duskOff').value})});
+  loadAutomation();   // refreshes the label, "What's turning on" and the countdown by the clock
+  loadWeather();
+}
 async function saveDuskTheme(){
   const a = await (await fetch('/api/automation')).json();
   a.theme = document.getElementById('duskTheme').value;
@@ -2585,7 +2621,8 @@ async function loadUpNext(){
     if(a.enabled){
       const what = esc(a.theme ? a.theme : (a.effect || 'effect'));
       if(a.on_at_sunset && a.sunset) rows.push({icon:'🌇', text:`<b>${esc(a.sunset)}</b> — lights on · ${what}`});
-      if(a.off_at_sunrise && a.sunrise) rows.push({icon:'🌅', text:`<b>${esc(a.sunrise)}</b> — lights off`});
+      if(a.off_at_sunrise && a.off_time) rows.push({icon:'🌙', text:`<b>${esc(to12(a.off_time))}</b> — show ends, lights off`});
+      else if(a.off_at_sunrise && a.sunrise) rows.push({icon:'🌅', text:`<b>${esc(a.sunrise)}</b> — lights off`});
     }
   } catch(e){}
   try {
@@ -2774,13 +2811,39 @@ function renderNext(){
       if(!NEXT.reloading){ NEXT.reloading = true; setTimeout(loadNext, 3000); }
       return;
     }
-    const icon = e.label === 'Sunset' || e.label === 'Sunrise' ? sunIcon : (e.label === 'Hand-on timer' ? '⏲️' : '⏰');
+    const icon = e.label === 'Sunset' || e.label === 'Sunrise' ? sunIcon
+               : e.label === 'Show ends' ? '🌙' : (e.label === 'Hand-on timer' ? '⏲️' : '⏰');
     el.innerHTML = `${icon} ${word} ${esc(fmtWhen(e.at))}<span class="cd">· in ${fmtCountdown(left)}</span>`;
     el.dataset.tip = `${e.label}${e.detail ? ' — ' + e.detail : ''}. Tap to open the schedule.`;
     el.classList.toggle('soon', left < 5 * 60 * 1000);
     el.style.display = '';
   });
 }
+// ---- weather chip: now, plus a heads-up if rain/snow is likely before the show ends ----
+async function loadWeather(){
+  const el = document.getElementById('weatherChip');
+  let w;
+  try{ const r = await fetch('/api/weather'); if(!r.ok){ el.style.display = 'none'; return; } w = await r.json(); }
+  catch(e){ el.style.display = 'none'; return; }
+  let html = `${w.icon} ${w.temp}°${esc(w.unit)}`;
+  let tip = `${w.text}, ${w.temp}°${w.unit}, wind ${w.wind} ${w.wind_unit}.`;
+  if(w.alert){
+    const when = fmtWhen(w.alert.at);
+    const icon = w.alert.kind === 'snow' ? '🌨️' : '🌧️';
+    html += `<span class="cd">· ${icon} ${w.alert.prob}% ${esc(when)}</span>`;
+    tip += ` ${w.alert.kind === 'snow' ? 'Snow' : 'Rain'} likely from about ${when} (${w.alert.prob}%) — before tonight's show ends. Indoor-rated bulbs outside should be covered.`;
+  } else {
+    tip += ' No rain or snow expected before the show ends.';
+  }
+  el.innerHTML = html;
+  el.dataset.tip = tip + ' (Open-Meteo)';
+  el.setAttribute('aria-label', tip);
+  el.classList.toggle('alert', !!w.alert);
+  el.style.display = '';
+}
+loadWeather();
+setInterval(() => { if(!document.hidden) loadWeather(); }, 15 * 60 * 1000);
+
 loadNext();
 setInterval(renderNext, 1000);
 setInterval(() => { if(!document.hidden) loadNext(); }, 60000);
@@ -2816,6 +2879,11 @@ async function openSettings(){
   const sel = document.getElementById('setManual'), mm = String(s.manual_minutes ?? 60);
   if(![...sel.options].some(o => o.value === mm)){ const o = document.createElement('option'); o.value = mm; o.textContent = mm + ' minutes'; sel.appendChild(o); }
   sel.value = mm;
+  document.getElementById('setUnit').value = s.temp_unit || 'F';
+}
+async function saveUnit(){
+  await postSettings({temp_unit: document.getElementById('setUnit').value});
+  loadWeather();
 }
 async function saveManual(){
   const {ok, d} = await postSettings({manual_minutes: parseInt(document.getElementById('setManual').value)});
