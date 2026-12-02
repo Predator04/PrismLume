@@ -290,7 +290,7 @@ data class LiveBulb(val x: Float, val y: Float, val color: Color, val lit: Boole
 
 /**
  * The house as PrismLume sees it: every bulb at its spot on your layout, glowing in the colour it
- * is showing right now. Refreshes about 4 times a second while the Lights tab is open.
+ * is showing right now. Refreshes about 8 times a second while the Lights tab is open.
  */
 @Composable
 fun LiveView(api: Api) {
@@ -305,7 +305,7 @@ fun LiveView(api: Api) {
                         b.optBoolean("on") && maxOf(r, g, bl) > 8, b.optBoolean("online", true))
                 }
             }
-            delay(250)
+            delay(110)          // ~8 times a second: fast enough to catch a 0.1 s bang
         }
     }
     if (bulbs.isEmpty()) return
