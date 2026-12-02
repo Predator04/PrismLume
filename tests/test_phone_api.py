@@ -20,23 +20,55 @@ def test_same_alert_is_not_repeated(app_module):
     assert A._event("offline", "Bulb offline", key="offline:x") is None
 
 
-def test_bulb_going_offline_and_coming_back_makes_events(app_module, monkeypatch):
+def _sweep(A):
+    with pytest.raises(SystemExit):
+        A._online_loop()
+
+
+def _bulb_events(A, before):
+    return [e["kind"] for e in A.EVENTS if e["id"] > before and e["kind"] in ("offline", "online")]
+
+
+@pytest.fixture
+def one_sweep(app_module, monkeypatch):
     A = app_module
     A._event_last.clear()
     A._offline_count.clear()
-    A._offline_count["192.0.2.3"] = A._OFFLINE_AFTER - 1
-    monkeypatch.setattr(A, "_probe_ip", lambda ip: ip != "192.0.2.3")
+    A._first_miss.clear()
+    A._offline_alerted.clear()
     monkeypatch.setattr(A, "_on_bulb_back", lambda ip: None)
     monkeypatch.setattr(A.time, "sleep", lambda s: (_ for _ in ()).throw(SystemExit))
+    return A
+
+
+def test_a_real_outage_alerts_once_then_says_back_online(one_sweep, monkeypatch):
+    A = one_sweep
+    ip = next(iter(A.LAN_MAP.values()))
+    monkeypatch.setattr(A, "_probe_ip", lambda x: x != ip)
     before = A._event_seq[0]
-    with pytest.raises(SystemExit):
-        A._online_loop()
-    offline = [e for e in A.EVENTS if e["id"] > before and e["kind"] == "offline"]
-    assert len(offline) == 1 and "offline" in offline[0]["title"]
-    monkeypatch.setattr(A, "_probe_ip", lambda ip: True)
-    with pytest.raises(SystemExit):
-        A._online_loop()
-    assert any(e["kind"] == "online" for e in A.EVENTS if e["id"] > before)
+    _sweep(A)
+    assert _bulb_events(A, before) == []                     # just went quiet: no alert yet
+    A._first_miss[ip] = time.time() - A._ALERT_AFTER_S - 1   # silent for 5 minutes
+    _sweep(A)
+    _sweep(A)
+    assert _bulb_events(A, before) == ["offline"]
+    monkeypatch.setattr(A, "_probe_ip", lambda x: True)
+    _sweep(A)
+    assert _bulb_events(A, before) == ["offline", "online"]
+
+
+def test_a_short_wifi_blip_sends_no_alerts(one_sweep, monkeypatch):
+    A = one_sweep
+    ip = next(iter(A.LAN_MAP.values()))
+    monkeypatch.setattr(A, "_probe_ip", lambda x: x != ip)
+    before = A._event_seq[0]
+    for _ in range(A._OFFLINE_AFTER + 1):                    # shown offline on the PC for a moment
+        _sweep(A)
+    A._first_miss[ip] = time.time() - 120                    # ... but only 2 minutes
+    _sweep(A)
+    monkeypatch.setattr(A, "_probe_ip", lambda x: True)
+    _sweep(A)
+    assert _bulb_events(A, before) == []
 
 
 def test_sunset_and_show_end_make_events(app_module, monkeypatch):
