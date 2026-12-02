@@ -566,6 +566,12 @@
   .upnext-card{ padding:10px 12px; border-radius:12px; background:rgba(255,255,255,0.03); border:1px solid var(--stroke); margin-bottom:10px; }
   .upnext-row{ font-size:12px; color:var(--ink); padding:3px 0; }
   .clock{ font-size:14px; font-weight:600; color:var(--ink); padding:6px 12px; border-radius:10px; background:rgba(255,255,255,0.05); border:1px solid var(--stroke); white-space:nowrap; }
+  /* when the lights next switch on / off by themselves, with a live countdown */
+  .next-chip{ font-size:12.5px; font-weight:600; padding:6px 11px; border-radius:10px; white-space:nowrap; min-height:0;
+    background:rgba(255,170,60,0.12); border:1px solid rgba(255,170,60,0.35); color:#ffd59a; cursor:pointer; }
+  .next-chip.off{ background:rgba(120,170,255,0.12); border-color:rgba(120,170,255,0.35); color:#bcd3ff; }
+  .next-chip .cd{ font-variant-numeric:tabular-nums; opacity:.9; margin-left:4px; }
+  .next-chip.soon{ box-shadow:0 0 0 2px rgba(255,200,80,0.45); }
   .sim-status{ text-align:center; font-size:11px; color:var(--ink-faint); margin-bottom:8px; }
 
   .field{
@@ -727,6 +733,8 @@
     <h1>PrismLume <small>Light Layout <span id="appVer" style="opacity:.65"></span></small></h1>
   </div>
   <div class="clock" id="clock">--:-- --</div>
+  <button class="next-chip" id="nextOn" style="display:none" onclick="openSched()" aria-live="polite"></button>
+  <button class="next-chip off" id="nextOff" style="display:none" onclick="openSched()" aria-live="polite"></button>
   <span class="hint" id="hint">drag bulbs to reorder the chain · effects run along it</span>
   <div class="spacer"></div>
 
@@ -2568,6 +2576,7 @@ async function saveDuskTheme(){
   await fetch('/api/automation', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(a)});
 }
 async function loadUpNext(){
+  loadNext();   // schedules / automation may have changed: refresh the countdown by the clock too
   const box = document.getElementById('upNext');
   if(!box) return;
   const rows = [];
@@ -2729,6 +2738,53 @@ async function applyUpdate(){
   })();
 }
 checkUpdates();
+
+// ---- countdown: when the lights next switch on / off by themselves ----
+let NEXT = {on: null, off: null, skew: 0};
+async function loadNext(){
+  try{
+    const d = await (await fetch('/api/next')).json();
+    NEXT = {on: d.next_on, off: d.next_off, skew: d.now * 1000 - Date.now(), reloading: false};   // server's clock
+  }catch(e){}
+  renderNext();
+}
+function fmtCountdown(ms){
+  const s = Math.max(0, Math.round(ms / 1000));
+  const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), sec = s % 60;
+  if(h >= 1) return `${h}h ${String(m).padStart(2, '0')}m`;
+  if(m >= 1) return `${m}m ${String(sec).padStart(2, '0')}s`;
+  return `${sec}s`;
+}
+function fmtWhen(at){
+  const d = new Date(at * 1000), today = new Date();
+  const t = d.toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
+  const tomorrow = new Date(today); tomorrow.setDate(today.getDate() + 1);
+  if(d.toDateString() === today.toDateString()) return t;
+  if(d.toDateString() === tomorrow.toDateString()) return 'tomorrow ' + t;
+  return d.toLocaleDateString([], {weekday: 'short'}) + ' ' + t;
+}
+function renderNext(){
+  const now = Date.now() + NEXT.skew;
+  [['nextOn', NEXT.on, '🌇', 'On'], ['nextOff', NEXT.off, '🌅', 'Off']].forEach(([id, e, sunIcon, word]) => {
+    const el = document.getElementById(id);
+    if(!e){ el.style.display = 'none'; return; }
+    const left = e.at * 1000 - now;
+    if(left <= -2000){                                     // passed: fetch what's next
+      el.style.display = 'none';
+      if(!NEXT.reloading){ NEXT.reloading = true; setTimeout(loadNext, 3000); }
+      return;
+    }
+    const icon = e.label === 'Sunset' || e.label === 'Sunrise' ? sunIcon : (e.label === 'Hand-on timer' ? '⏲️' : '⏰');
+    el.innerHTML = `${icon} ${word} ${esc(fmtWhen(e.at))}<span class="cd">· in ${fmtCountdown(left)}</span>`;
+    el.dataset.tip = `${e.label}${e.detail ? ' — ' + e.detail : ''}. Tap to open the schedule.`;
+    el.classList.toggle('soon', left < 5 * 60 * 1000);
+    el.style.display = '';
+  });
+}
+loadNext();
+setInterval(renderNext, 1000);
+setInterval(() => { if(!document.hidden) loadNext(); }, 60000);
+document.addEventListener('visibilitychange', () => { if(!document.hidden) loadNext(); });
 
 // ---- settings: phone links + QR codes, port, allowed host names ----
 async function openSettings(){

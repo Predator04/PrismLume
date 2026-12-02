@@ -2801,6 +2801,62 @@ def _check_automation():
     _daytime_manual_check()
 
 
+def _at_minute(day_offset, minute):
+    """Epoch time for local date today+day_offset at a minute-of-day (handles DST via mktime)."""
+    import datetime as _dt
+    d = _dt.date.today() + _dt.timedelta(days=day_offset)
+    return time.mktime((d.year, d.month, d.day, int(minute) // 60, int(minute) % 60, 0, 0, 0, -1))
+
+
+def _next_events(now=None):
+    """Upcoming moments the lights switch on or off by themselves, soonest first:
+    sunset/sunrise automation, your schedules, and the hand-on timer."""
+    now = time.time() if now is None else now
+    ev = []
+    if AUTOMATION.get("enabled"):
+        sr, ss = _get_sun_times(AUTOMATION.get("lat"), AUTOMATION.get("lon"))
+        if sr is not None and ss is not None:
+            for want, minute, kind, label in (("on_at_sunset", ss, "on", "Sunset"),
+                                              ("off_at_sunrise", sr, "off", "Sunrise")):
+                if AUTOMATION.get(want):
+                    at = _at_minute(0, minute)
+                    if at <= now:
+                        at = _at_minute(1, minute)   # tomorrow's is within a minute or two of today's
+                    detail = (AUTOMATION.get("theme") or AUTOMATION.get("effect") or "") if kind == "on" else ""
+                    ev.append({"kind": kind, "at": at, "label": label, "detail": detail})
+    mins = _manual_minutes()
+    if _manual_override and mins and _manual_since:
+        ev.append({"kind": "off", "at": _manual_since + mins * 60, "label": "Hand-on timer", "detail": ""})
+    for sch in SCHEDULES:
+        if not sch.get("enabled", True):
+            continue
+        try:
+            hh, mm = (int(x) for x in sch["time"].split(":"))
+        except (KeyError, ValueError):
+            continue
+        days = sch.get("days") or None
+        for off in range(0, 8):
+            at = _at_minute(off, hh * 60 + mm)
+            if at <= now:
+                continue
+            if days and time.localtime(at).tm_wday not in days:
+                continue
+            ev.append({"kind": "on", "at": at, "label": sch.get("name") or "Schedule",
+                       "detail": sch.get("effect", "")})
+            break
+    ev.sort(key=lambda e: e["at"])
+    return ev
+
+
+@app.route("/api/next")
+def api_next():
+    """When the lights next switch on and off by themselves (for the countdown by the clock)."""
+    now = time.time()
+    ev = _next_events(now)
+    nxt = lambda k: next((e for e in ev if e["kind"] == k), None)   # noqa: E731
+    return jsonify(now=now, running=_show_running(), next_on=nxt("on"), next_off=nxt("off"), events=ev[:6])
+
+
 @app.route("/api/automation", methods=["GET"])
 def api_automation():
     sr, ss = _get_sun_times(AUTOMATION.get("lat"), AUTOMATION.get("lon"))

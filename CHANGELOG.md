@@ -3,6 +3,8 @@
 What's new in each PrismLume release. The Windows app shows a banner when a new version is out, and **Update now** installs it.
 
 ## [Unreleased]
+### Added
+- **Countdown by the clock:** see when the lights next switch on and off by themselves, for example "🌇 On 4:26 PM · in 17m" and "🌅 Off tomorrow 6:34 AM · in 14h 25m". It covers sunset/sunrise, your schedules and the hand-on timer, and counts down live. Tap it to open the schedule.
 
 ## [2.24.4] - 2026-12-01
 ### Added
