@@ -23,8 +23,8 @@ from flask import Flask, jsonify, request, session, render_template_string
 app = Flask(__name__)
 
 API_BASE = "https://developer-api.govee.com"
-VERSION = "2.31.0"
-BUILD_DATE = "2026-11-30"
+VERSION = "2.32.0"
+BUILD_DATE = "2026-12-03"
 
 # config/data dir vs bundled resource dir (PyInstaller onefile + Docker friendly)
 if getattr(sys, "frozen", False):
@@ -313,7 +313,8 @@ def _v_settings(d):
     mm = d.get("manual_minutes", 60)
     mm = int(mm) if isinstance(mm, (int, float)) and not isinstance(mm, bool) else 60
     unit = d.get("temp_unit") if d.get("temp_unit") in ("F", "C") else "F"
-    return {"port": port, "allowed_hosts": hosts[:20], "manual_minutes": max(0, min(mm, 720)), "temp_unit": unit}
+    return {"port": port, "allowed_hosts": hosts[:20], "manual_minutes": max(0, min(mm, 720)),
+            "temp_unit": unit, "autostart": bool(d.get("autostart"))}
 
 
 SETTINGS = _load_json("settings.json", _v_settings({}), _v_settings)
@@ -659,10 +660,18 @@ def _probe_ip(ip):
         return False
 
 
+def _offline_alerts_on():
+    """Only notify about offline/online bulbs while a show is actually running (night per the
+    sunset automation, or a manual effect/party). During the day the bulbs are off on purpose,
+    so going quiet isn't news worth a phone notification."""
+    return bool(_show_running()) or _is_night() is True
+
+
 def _online_loop():
     while True:
         try:
             ips = list(LAN_MAP.values())
+            alerts = _offline_alerts_on()
             for ip in ips:
                 now_up = _probe_ip(ip)
                 misses = _offline_count.get(ip, 0)
@@ -674,13 +683,15 @@ def _online_loop():
                     _first_miss.pop(ip, None)
                     if ip in _offline_alerted:
                         _offline_alerted.discard(ip)
-                        _event("online", f"💡 {name} is back online", "", key=f"online:{ip}")
+                        if alerts:
+                            _event("online", f"💡 {name} is back online", "", key=f"online:{ip}")
                 else:
                     since = _first_miss.setdefault(ip, time.time())
                     if ip not in _offline_alerted and time.time() - since >= _ALERT_AFTER_S:
                         _offline_alerted.add(ip)
-                        _event("offline", f"💡 {name} is offline", "It hasn't answered for 5 minutes. "
-                               "Check it has power and Wi-Fi.", key=f"offline:{ip}")
+                        if alerts:
+                            _event("offline", f"💡 {name} is offline", "It hasn't answered for 5 minutes. "
+                                   "Check it has power and Wi-Fi.", key=f"offline:{ip}")
                 if now_up and misses >= _OFFLINE_AFTER:
                     # a bulb was unplugged / lost power and just came back: smart bulbs power up ON,
                     # so put it straight back into whatever state it should be in right now
@@ -1850,7 +1861,7 @@ def version():
         version=VERSION,
         commit="n/a",
         build_date=BUILD_DATE,
-        features=[f"{len(EFFECTS)} effects", "show-over transitions","drag-and-drop layout", "party themes", "presets", "scenes", "schedules", "sunset automation", "zero rate limit", "setup wizard", "per-bulb control", "master all on/off", "edit schedules", "offline bulb indicator"],
+        features=[f"{len(EFFECTS)} effects", "show-over transitions","drag-and-drop layout", "party themes", "presets", "scenes", "schedules", "sunset automation", "zero rate limit", "setup wizard", "per-bulb control", "master all on/off", "edit schedules", "offline bulb indicator", "watchdog", "start with Windows"],
     )
 
 
@@ -1990,6 +2001,7 @@ Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force
                          creationflags=flags, close_fds=True,
                          env={k: v for k, v in os.environ.items()
                               if not k.upper().startswith(("_MEI", "_PYI"))} | {"PYINSTALLER_RESET_ENVIRONMENT": "1"})
+        _write_heartbeat("updating")
         _log(f"update: installing {latest} and restarting")
         # answer the browser first, then exit so the helper can swap the file
         threading.Timer(1.5, lambda: os._exit(0)).start()
@@ -3905,6 +3917,7 @@ def api_settings():
     return jsonify(port=port, saved_port=SETTINGS.get("port"), env_port=os.environ.get("PORT") or None,
                    allowed_hosts=SETTINGS.get("allowed_hosts", []), note=PORT_NOTE,
                    manual_minutes=_manual_minutes(), temp_unit=SETTINGS.get("temp_unit", "F"),
+                   autostart=bool(SETTINGS.get("autostart", False)),
                    docker=os.path.exists("/.dockerenv"),
                    links=[{"kind": a["kind"], "url": f"http://{a['ip']}:{port}"} for a in _lan_addresses()])
 
@@ -3961,15 +3974,25 @@ def api_settings_save():
                 return jsonify(error=f"port {p} is already in use by another program — try another"), 409
             new["port"] = p
         restart = new["port"] is not None and new["port"] != _current_port()
+    if "autostart" in body:
+        if not isinstance(body["autostart"], bool):
+            return jsonify(error="autostart must be true or false"), 400
+        new["autostart"] = body["autostart"]
     SETTINGS = _v_settings(new)
     _write_json(os.path.join(BASE_DIR, "settings.json"), SETTINGS)
-    _log(f"settings saved: port={SETTINGS['port']} hosts={SETTINGS['allowed_hosts']}")
+    _log(f"settings saved: port={SETTINGS['port']} hosts={SETTINGS['allowed_hosts']} autostart={SETTINGS.get('autostart', False)}")
+    autostart_result = None
+    try:
+        autostart_result = _set_autostart(SETTINGS.get("autostart", False))
+    except Exception as e:
+        autostart_result = {"autostart": SETTINGS.get("autostart", False), "applied": False, "note": str(e)}
     if restart:
         if os.environ.get("PORT"):
-            return jsonify(saved=True, restarting=False,
+            return jsonify(saved=True, restarting=False, autostart=autostart_result,
                            note="Saved, but the PORT environment variable overrides it (Docker: change PORT in docker-compose.yml).")
         threading.Timer(1.0, _restart_self).start()
-    return jsonify(saved=True, restarting=restart, port=SETTINGS["port"] or _current_port())
+    return jsonify(saved=True, restarting=restart, port=SETTINGS["port"] or _current_port(),
+                   autostart=autostart_result)
 
 
 def _restart_self():
@@ -4014,6 +4037,408 @@ def _find_free_port(start=8813, tries=40):
             s.close()
             continue
     return 8813
+
+
+def _heartbeat_path():
+    return os.path.join(BASE_DIR, "heartbeat.txt")
+
+
+_hb_state = "running"
+
+
+def _write_heartbeat(state=None):
+    """Tell the watchdog we're alive. state: "running", "quit" (stopped on purpose: don't
+    relaunch) or "updating" (the updater is swapping the exe: wait). The state sticks, so the
+    5-second loop doesn't overwrite it."""
+    global _hb_state
+    if state:
+        _hb_state = state
+    state = _hb_state
+    try:
+        path = _heartbeat_path()
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"pid": os.getpid(), "ts": time.time(), "port": RUNNING_PORT, "state": state}, f)
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
+def _quit_on_purpose():
+    """Tray → Quit: tell the watchdog this was on purpose, then exit."""
+    _write_heartbeat("quit")
+    _log("quit from the tray")
+    os._exit(0)
+
+
+def _heartbeat_loop():
+    while True:
+        try:
+            _write_heartbeat()
+        except Exception:
+            pass
+        try:
+            time.sleep(5)
+        except Exception:
+            time.sleep(5)
+
+
+def _pid_alive(pid):
+    """Is this pid currently running? Safe on Windows (os.kill(pid, 0) would TerminateProcess it)."""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        try:
+            import ctypes
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            STILL_ACTIVE = 259
+            kernel32 = ctypes.windll.kernel32
+            h = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+            if not h:
+                return False
+            try:
+                code = ctypes.c_ulong()
+                if kernel32.GetExitCodeProcess(h, ctypes.byref(code)):
+                    return code.value == STILL_ACTIVE
+                return False
+            finally:
+                kernel32.CloseHandle(h)
+        except Exception:
+            return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _terminate_pid(pid):
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return
+    if pid <= 0 or pid == os.getpid():
+        return
+    try:
+        if os.name == "nt":
+            import subprocess
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            subprocess.Popen(["taskkill", "/F", "/PID", str(pid)],
+                             creationflags=flags, close_fds=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).wait(timeout=10)
+        else:
+            import signal
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except Exception:
+                pass
+            time.sleep(2)
+            if _pid_alive(pid):
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+
+def _in_job():
+    """Is this process inside a Windows job object? Programs started from some launchers (a
+    terminal tab, an AI coding session, a game launcher...) are, and the whole job is closed
+    when that launcher exits, taking PrismLume and a plain child watchdog down with it."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        k = ctypes.windll.kernel32
+        h = k.OpenProcess(0x1000, False, os.getpid())
+        r = ctypes.c_int(0)
+        try:
+            k.IsProcessInJob(h, None, ctypes.byref(r))
+        finally:
+            k.CloseHandle(h)
+        return bool(r.value)
+    except Exception:
+        return False
+
+
+def _app_cmd(*extra):
+    if getattr(sys, "frozen", False):
+        return [os.path.abspath(sys.executable), *extra]
+    return [sys.executable, os.path.abspath(__file__), *extra]           # the code, not the data folder
+
+
+def _start_detached(cmd):
+    """Start cmd so it outlives this process and whatever launched it. Returns how it was started.
+    Inside a job: break away if the job allows it, otherwise ask Windows' own WMI service to start
+    it (the new process belongs to WMI, not to the job)."""
+    import subprocess
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("_MEI", "_PYI"))}
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    group = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    quiet = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    if os.name == "nt" and _in_job():
+        try:
+            subprocess.Popen(cmd, cwd=BASE_DIR, close_fds=True, env=env,
+                             creationflags=group | quiet | 0x01000000,       # CREATE_BREAKAWAY_FROM_JOB
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return "broke away from job"
+        except OSError:
+            pass
+        # WMI starts a hidden PowerShell outside the job; it sets PrismLume's own environment
+        # (data folder, port, no tray...) and starts the real command, then exits
+        keep = {k: v for k, v in env.items() if k.upper().startswith("PRISMLUME_") or k.upper() in ("PORT", "PYINSTALLER_RESET_ENVIRONMENT")}
+        inner = "".join(f"$env:{k} = {_ps_quote(v)}; " for k, v in keep.items())
+        inner += (f"Start-Process -FilePath {_ps_quote(cmd[0])} -WorkingDirectory {_ps_quote(BASE_DIR)} -WindowStyle Hidden"
+                  + (f" -ArgumentList @({', '.join(_ps_quote(a) for a in cmd[1:])})" if len(cmd) > 1 else ""))
+        import base64
+        enc = base64.b64encode(inner.encode("utf-16-le")).decode()
+        line = f"powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand {enc}"
+        ps = ("$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments "
+              f"@{{CommandLine={_ps_quote(line)}; CurrentDirectory={_ps_quote(BASE_DIR)}}}; exit $r.ReturnValue")
+        r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps],
+                           creationflags=quiet, env=env, timeout=30,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if r.returncode == 0:
+            return "via WMI (outside the job)"
+    subprocess.Popen(cmd, cwd=BASE_DIR, close_fds=True, env=env, creationflags=group,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return "normally"
+
+
+def _launch_main_app():
+    """Spawn a fresh PrismLume in NORMAL mode (no --watchdog)."""
+    try:
+        return _start_detached(_app_cmd())
+    except Exception as e:
+        try:
+            _log(f"watchdog: launch failed ({e})")
+        except Exception:
+            pass
+        return None
+
+
+def _spawn_watchdog():
+    """Fire-and-forget: ensure a watchdog process is running. Its own lock file prevents duplicates.
+    Not in Docker: the container's restart policy does this job."""
+    if os.path.exists("/.dockerenv") or os.environ.get("PRISMLUME_NO_WATCHDOG"):
+        return
+    try:
+        how = _start_detached(_app_cmd("--watchdog"))
+        _log(f"watchdog: started ({how})")
+    except Exception as e:
+        try:
+            _log(f"watchdog: spawn failed ({e})")
+        except Exception:
+            pass
+
+
+def _watchdog_main():
+    """Supervisor loop — never binds Flask, never opens browser or tray. Restarts PrismLume if it
+    dies or its HTTP thread hangs. Exits silently if another watchdog already holds the lock."""
+    lock_path = os.path.join(BASE_DIR, "watchdog.lock")
+    # single-instance lock
+    try:
+        fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        try:
+            os.write(fd, str(os.getpid()).encode("utf-8"))
+        finally:
+            os.close(fd)
+    except FileExistsError:
+        existing = None
+        try:
+            with open(lock_path, encoding="utf-8") as f:
+                existing = f.read().strip()
+        except Exception:
+            existing = None
+        if existing and _pid_alive(existing):
+            return 0  # another watchdog is already running
+        # stale lock — take it over
+        try:
+            with open(lock_path, "w", encoding="utf-8") as f:
+                f.write(str(os.getpid()))
+        except Exception:
+            return 0
+    except Exception:
+        return 0
+
+    try:
+        _log("watchdog: supervising")
+    except Exception:
+        pass
+
+    import urllib.request
+    http_fail_streak = 0
+    recent_launches = []   # timestamps of our recent (re)launches
+    consecutive_rapid = 0
+    gave_up = False
+    last_launch_at = 0.0
+
+    while True:
+        try:
+            now = time.time()
+            hb = None
+            try:
+                with open(_heartbeat_path(), encoding="utf-8") as f:
+                    hb = json.load(f)
+            except Exception:
+                hb = None
+
+            age = (now - float(hb["ts"])) if (hb and "ts" in hb) else None
+            pid = hb.get("pid") if hb else None
+            port = hb.get("port") if hb else None
+            state = hb.get("state", "running") if hb else "running"
+            if state == "quit":
+                _log("watchdog: PrismLume was quit on purpose, so the watchdog stops too")
+                try:
+                    os.remove(lock_path)
+                except OSError:
+                    pass
+                return 0
+            if state == "updating" and age is not None and age < 180:
+                time.sleep(15)          # the updater is swapping the exe and will start the new one
+                continue
+
+            in_grace = (now - last_launch_at) < 30 if last_launch_at else False
+            fresh = age is not None and age <= 45
+
+            need_restart = False
+            reason = ""
+
+            if not fresh:
+                if not in_grace:
+                    need_restart = True
+                    reason = "heartbeat missing" if age is None else f"heartbeat stale ({int(age)}s)"
+            else:
+                # HTTP health check — 3 consecutive failures = HTTP thread hung
+                if port:
+                    ok = False
+                    try:
+                        with urllib.request.urlopen(f"http://127.0.0.1:{int(port)}/ping", timeout=2) as r:
+                            ok = r.status == 200
+                    except Exception:
+                        ok = False
+                    if ok:
+                        http_fail_streak = 0
+                    else:
+                        http_fail_streak += 1
+                    if http_fail_streak >= 3 and not in_grace:
+                        need_restart = True
+                        reason = "HTTP /ping failed 3x"
+                else:
+                    http_fail_streak = 0
+
+            # reset crash-loop counter once we've been healthy for > 5 minutes
+            if fresh and recent_launches and (now - recent_launches[-1]) > 300:
+                consecutive_rapid = 0
+                gave_up = False
+
+            if need_restart:
+                if gave_up:
+                    try:
+                        _log(f"watchdog: still down ({reason}) but gave up after rapid crashes")
+                    except Exception:
+                        pass
+                else:
+                    # crash-loop guard: count rapid relaunches (within 90s of the previous)
+                    if recent_launches and (now - recent_launches[-1]) < 90:
+                        consecutive_rapid += 1
+                    else:
+                        consecutive_rapid = 1
+                    if consecutive_rapid >= 5:
+                        gave_up = True
+                        try:
+                            _log("watchdog: giving up after 5 rapid crashes — start PrismLume manually")
+                        except Exception:
+                            pass
+                    else:
+                        if pid and _pid_alive(pid):
+                            _terminate_pid(pid)
+                        try:
+                            _log(f"watchdog: relaunching PrismLume ({reason})")
+                        except Exception:
+                            pass
+                        _launch_main_app()
+                        recent_launches.append(now)
+                        if len(recent_launches) > 20:
+                            recent_launches = recent_launches[-20:]
+                        last_launch_at = now
+                        http_fail_streak = 0
+        except Exception:
+            try:
+                _log("watchdog: loop error " + traceback.format_exc().splitlines()[-1])
+            except Exception:
+                pass
+
+        try:
+            time.sleep(15)
+        except Exception:
+            time.sleep(15)
+
+
+def _autostart_command():
+    """Command line to register for Windows auto-start (always boots into --watchdog)."""
+    if getattr(sys, "frozen", False):
+        exe = os.path.abspath(sys.executable)
+        return f'"{exe}" --watchdog'
+    py = os.path.abspath(sys.executable)
+    app_py = os.path.abspath(__file__)
+    return f'"{py}" "{app_py}" --watchdog'
+
+
+def _set_autostart(enable):
+    """Toggle HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\\PrismLume. No-op off Windows."""
+    if os.name != "nt":
+        return {"autostart": bool(enable), "applied": False, "note": "autostart is Windows-only"}
+    try:
+        import winreg
+    except Exception as e:
+        return {"autostart": bool(enable), "applied": False, "note": f"winreg unavailable: {e}"}
+    key_path = r"Software\Microsoft\Windows\CurrentVersion\Run"
+    try:
+        key = winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, key_path, 0,
+                                 winreg.KEY_SET_VALUE | winreg.KEY_CREATE_SUB_KEY)
+    except Exception as e:
+        return {"autostart": bool(enable), "applied": False, "note": f"open key failed: {e}"}
+    try:
+        if enable:
+            cmd = _autostart_command()
+            winreg.SetValueEx(key, "PrismLume", 0, winreg.REG_SZ, cmd)
+            return {"autostart": True, "applied": True, "note": "registered under HKCU Run"}
+        try:
+            winreg.DeleteValue(key, "PrismLume")
+        except (FileNotFoundError, OSError):
+            pass
+        return {"autostart": False, "applied": True, "note": "removed from HKCU Run"}
+    except Exception as e:
+        return {"autostart": bool(enable), "applied": False, "note": f"write failed: {e}"}
+    finally:
+        try:
+            winreg.CloseKey(key)
+        except Exception:
+            pass
+
+
+def _toggle_autostart(icon, item):
+    global SETTINGS
+    try:
+        new_val = not bool(SETTINGS.get("autostart"))
+        merged = dict(SETTINGS)
+        merged["autostart"] = new_val
+        SETTINGS = _v_settings(merged)
+        _write_json(os.path.join(BASE_DIR, "settings.json"), SETTINGS)
+        _set_autostart(SETTINGS.get("autostart", False))
+        _log(f"autostart: {'on' if SETTINGS.get('autostart') else 'off'}")
+    except Exception as e:
+        _log(f"autostart toggle failed: {e}")
 
 
 def _open_browser(url):
@@ -4079,7 +4504,10 @@ def _run_tray(port):
         menu=pystray.Menu(
             pystray.MenuItem("Open PrismLume", lambda icon, item: _open_browser(f"http://localhost:{port}/layout"), default=True),
             pystray.Menu.SEPARATOR,
-            pystray.MenuItem("Quit", lambda icon, item: (icon.stop(), os._exit(0))),
+            pystray.MenuItem("Start with Windows", _toggle_autostart,
+                             checked=lambda item: bool(SETTINGS.get("autostart"))),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("Quit", lambda icon, item: (icon.stop(), _quit_on_purpose())),
         ),
     )
     icon.run()
@@ -4101,6 +4529,9 @@ def _cli_scan():
 if __name__ == "__main__" and "--scan" in sys.argv:
     sys.exit(_cli_scan())
 
+if __name__ == "__main__" and "--watchdog" in sys.argv:
+    sys.exit(_watchdog_main())
+
 if __name__ == "__main__":
     try:
         for _w in _STARTUP_WARNINGS:
@@ -4117,10 +4548,24 @@ if __name__ == "__main__":
             _port = _find_free_port()
         RUNNING_PORT = _port
         _log(f"starting on port {_port}")
+        # keep the HKCU Run key in sync with the saved autostart setting (self-healing)
+        try:
+            _as = _set_autostart(SETTINGS.get("autostart", False))
+            if _as.get("applied") or SETTINGS.get("autostart"):
+                _log(f"autostart: {_as.get('note', '')}")
+        except Exception as _e:
+            _log(f"autostart sync failed: {_e}")
+        _write_heartbeat()   # first beat before anything can wedge
+        threading.Thread(target=_heartbeat_loop, daemon=True).start()
         threading.Thread(target=_scheduler_loop, daemon=True).start()
         threading.Thread(target=_rediscover_loop, daemon=True).start()
         _ensure_online_thread()   # notices bulbs that are plugged back in (see _on_bulb_back)
         threading.Thread(target=_serve, args=(_port,), daemon=True).start()
+        # make sure a watchdog is running (its own lock stops duplicates)
+        try:
+            _spawn_watchdog()
+        except Exception as _e:
+            _log(f"watchdog spawn failed: {_e}")
         # PRISMLUME_NO_BROWSER=1 / PRISMLUME_NO_TRAY=1: for servers, or starting it in the background
         if not os.environ.get("PRISMLUME_NO_BROWSER"):
             threading.Timer(1.5, lambda: _open_browser(f"http://localhost:{_port}/layout")).start()
