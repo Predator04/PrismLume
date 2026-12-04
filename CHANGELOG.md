@@ -2,6 +2,14 @@
 
 What's new in each PrismLume release. The Windows app shows a banner when a new version is out, and **Update now** installs it.
 
+## [2.32.0] - 2026-12-03
+### Added
+- **Watchdog: PrismLume comes back by itself.** A small helper checks on PrismLume every 15 seconds. If it stops (crashed, closed by another program) or freezes, the helper starts it again within about a minute. It survives the program that started PrismLume closing, which is what took the lights down on Dec 1 and Dec 3. **Quit** from the tray icon still quits for good, and updates aren't interrupted.
+- **Start with Windows** in the tray menu: PrismLume (and its watchdog) starts when you log in.
+
+### Changed
+- Bulb offline/online alerts on the phone only while a show is running. During the day the bulbs are off on purpose, so going quiet isn't news.
+
 ## [2.31.0] - 2026-12-01
 ### Added
 - **🎼 Show Studio** (dashboard → 🎼 Studio): make and edit song shows with the song's waveform on the same timeline as the lights.

@@ -15,6 +15,9 @@ import app as A  # noqa: E402  (must come after the env var above)
 SENT = []
 A.lan_control = lambda ip, cmd, data: SENT.append((ip, cmd, data))   # never send UDP in tests
 A.list_devices = lambda max_age=60: {"data": {"devices": []}}        # never call the Govee cloud
+AUTOSTART = []
+A._set_autostart = lambda enable: (AUTOSTART.append(bool(enable)),                  # never touch the registry
+                                   {"autostart": bool(enable), "applied": True, "note": "test"})[1]
 
 BULBS = {f"DEV{i:02d}": f"192.0.2.{i}" for i in range(1, 9)}           # TEST-NET addresses
 
