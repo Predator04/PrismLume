@@ -2,6 +2,17 @@
 
 What's new in each PrismLume release. The Windows app shows a banner when a new version is out, and **Update now** installs it.
 
+## [2.33.0] - 2026-12-04
+### Added
+- **A much better right-click menu on the tray icon.**
+  - **What's playing** right now at the top (also when you hover over the icon), for example "▶ Christmas · stacker" or "🎻 Wizards in Winter · 1:23 / 3:06", plus when the lights next switch on or off by themselves.
+  - **🎄 Start Christmas, ⏹ Stop show / ▶ Resume, 💡 All lights on, ⚫ All lights off.**
+  - **🌙 Skip tonight's show:** the lights stay off tonight (even if PrismLume restarts or a bulb is plugged back in) and the normal schedule is back tomorrow. Untick it to bring tonight's show back.
+  - **🎼 Show Studio**, **⬆ Update** (when one is out), **📂 Open PrismLume folder**, **📜 Open log**, and the version next to Quit.
+
+### Changed
+- Code tidy-ups (no change in behaviour).
+
 ## [2.32.0] - 2026-12-03
 ### Added
 - **Watchdog: PrismLume comes back by itself.** A small helper checks on PrismLume every 15 seconds. If it stops (crashed, closed by another program) or freezes, the helper starts it again within about a minute. It survives the program that started PrismLume closing, which is what took the lights down on Dec 1 and Dec 3. **Quit** from the tray icon still quits for good, and updates aren't interrupted.
