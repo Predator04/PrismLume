@@ -23,8 +23,8 @@ from flask import Flask, jsonify, request, session, render_template_string
 app = Flask(__name__)
 
 API_BASE = "https://developer-api.govee.com"
-VERSION = "2.32.0"
-BUILD_DATE = "2026-12-03"
+VERSION = "2.33.0"
+BUILD_DATE = "2026-12-04"
 
 # config/data dir vs bundled resource dir (PyInstaller onefile + Docker friendly)
 if getattr(sys, "frozen", False):
@@ -1756,7 +1756,6 @@ _chase_stop = threading.Event()
 def _run_chase(devices, colors, step_ms):
     """devices: list of {device, model}; colors: list of [r,g,b]; step_ms: per-step delay.
     Each bulb advances one color every step_ms, offset per bulb to form a wave."""
-    n = len(devices)
     idx = 0
     while not _chase_stop.is_set():
         for i, dev in enumerate(devices):
@@ -2110,7 +2109,6 @@ def api_status():
 
 @app.route("/api/lan/add", methods=["POST"])
 def api_lan_add():
-    global LAN_MAP
     body = request.get_json(force=True) or {}
     device_id = (body.get("device_id") or "").strip()
     ip = (body.get("ip") or "").strip()
@@ -2132,7 +2130,6 @@ def api_lan_add():
 
 @app.route("/api/lan/remove", methods=["POST"])
 def api_lan_remove():
-    global LAN_MAP
     body = request.get_json(force=True) or {}
     device_id = (body.get("device_id") or "").strip()
     if not device_id:
@@ -2694,7 +2691,6 @@ NAMES = _load_json("names.json", {}, _v_names)
 
 
 def refresh_names():
-    global NAMES
     try:
         data = list_devices()
         for d in ((data.get("data") or {}).get("devices") or []):
@@ -2775,7 +2771,6 @@ def api_show():
 
 @app.route("/api/show/reorder", methods=["POST"])
 def api_show_reorder():
-    global LAYOUT
     body = request.get_json(force=True) or {}
     order = body.get("order")
     if not isinstance(order, list):
@@ -2985,7 +2980,6 @@ def _lan_scan_locked(timeout, passes):
 
 def _rediscover_loop():
     """Periodically re-scan and update bulb IPs when DHCP reassigns them."""
-    global LAN_MAP
     while True:
         time.sleep(15 * 60)
         try:
@@ -3276,9 +3270,12 @@ def _show_running():
 
 def _desired_state():
     """What the lights should be doing right now: "show" (an effect/party is running),
-    "off" (sunset automation says it's daytime and nobody switched them on by hand), or None."""
+    "off" (sunset automation says it's daytime and nobody switched them on by hand, or tonight's
+    show was skipped), or None."""
     if _show_running():
         return "show"
+    if AUTOMATION.get("enabled") and _skip_active():
+        return "off"
     if AUTOMATION.get("enabled") and AUTOMATION.get("off_at_sunrise") and not _manual_override \
             and _is_night() is False:
         return "off"
@@ -3370,6 +3367,69 @@ def _enforce_daytime_off():
         CURRENT.setdefault(ip, {})["on"] = False
 
 
+# ---- skip tonight's show (tray menu / API): the lights stay off until tonight's show would end.
+# Saved to disk so a restart or a replugged bulb doesn't bring the show back.
+_skip = _load_json("skip_tonight.json", {"until": 0.0},
+                   lambda d: {"until": float(d.get("until", 0) or 0)} if isinstance(d, dict) else {"until": 0.0})
+
+
+def _skip_active(now=None):
+    return (time.time() if now is None else now) < _skip["until"]
+
+
+def _tonight_end(now=None):
+    """When tonight's show would end: the off time after tonight's sunset (or now, if it's night)."""
+    now = time.time() if now is None else now
+    try:
+        sr, ss = _get_sun_times(AUTOMATION.get("lat"), AUTOMATION.get("lon"))
+        if sr is None or ss is None:
+            raise ValueError
+        off_m = _off_minute(sr, ss)
+        start = now if _is_night() else next(a for a in (_at_minute(0, ss), _at_minute(1, ss)) if a > now)
+        return next(a for a in (_at_minute(d, off_m) for d in range(0, 3)) if a > start)
+    except Exception:
+        return now + 18 * 3600
+
+
+def _set_skip_tonight(on):
+    """Skip (or un-skip) tonight's sunset show. Returns when the skip ends (0 when off)."""
+    global _auto_on
+    if on:
+        _skip["until"] = _tonight_end()
+        _write_json(os.path.join(BASE_DIR, "skip_tonight.json"), _skip)
+        _log("tonight's show skipped until " + time.strftime("%a %I:%M %p", time.localtime(_skip["until"])))
+        if _is_night() and (_auto_on or _show_running()):
+            _party_stop.set()
+            _effect_stop.set()
+            if _effect_thread and _effect_thread.is_alive():
+                _effect_thread.join(timeout=3)
+            for ip in LAN_MAP.values():
+                lan_turn(ip, False)
+    else:
+        _skip["until"] = 0.0
+        _write_json(os.path.join(BASE_DIR, "skip_tonight.json"), _skip)
+        _log("skip cancelled — tonight's show is back on")
+        if _is_night() and not _show_running():
+            _auto_on = False             # the automation starts the show on its next check
+    return _skip["until"]
+
+
+@app.route("/api/skip_tonight")
+def api_skip_tonight():
+    return jsonify(skip=_skip_active(), until=_skip["until"] if _skip_active() else None)
+
+
+@app.route("/api/skip_tonight", methods=["POST"])
+def api_skip_tonight_set():
+    body = request.get_json(force=True) or {}
+    if not isinstance(body.get("skip"), bool):
+        return jsonify(error="skip must be true or false"), 400
+    until = _set_skip_tonight(body["skip"])
+    if body["skip"]:
+        threading.Thread(target=_check_automation, daemon=True).start()
+    return jsonify(skip=body["skip"], until=until or None)
+
+
 def _check_automation():
     global _auto_on, _manual_override, _last_enforce
     if not AUTOMATION.get("enabled"):
@@ -3378,7 +3438,10 @@ def _check_automation():
     nighttime = _is_night()
     if nighttime is None:
         return
-    if nighttime and AUTOMATION.get("on_at_sunset") and not _auto_on:
+    if nighttime and AUTOMATION.get("on_at_sunset") and not _auto_on and _skip_active():
+        _auto_on = True                  # tonight is skipped: count it as handled, lights stay off
+        _log("automation: sunset, but tonight's show is skipped (tray menu) — lights stay off")
+    elif nighttime and AUTOMATION.get("on_at_sunset") and not _auto_on:
         _auto_on = True
         _manual_override = False
         _last_enforce = 0.0
@@ -3613,7 +3676,6 @@ def api_scenes():
 
 @app.route("/api/scenes", methods=["POST"])
 def api_scenes_save():
-    global SCENES
     body = request.get_json(force=True) or {}
     name = (body.get("name") or "").strip()
     state = body.get("state") or {}
@@ -3631,7 +3693,6 @@ def api_scenes_save():
 
 @app.route("/api/scenes/<name>", methods=["DELETE"])
 def api_scenes_del(name):
-    global SCENES
     if name in SCENES:
         del SCENES[name]
         _save_scenes()
@@ -3783,7 +3844,6 @@ _BG_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".gif")
 
 @app.route("/api/background", methods=["POST"])
 def api_background_upload():
-    from flask import send_from_directory
     f = request.files.get("image")
     if not f:
         return jsonify(error="no image file"), 400
@@ -4489,6 +4549,73 @@ def api_logs_clear():
     return jsonify(cleared=True)
 
 
+def _tray_now():
+    """First line of the tray menu (and its tooltip): what the lights are doing right now."""
+    def mmss(t):
+        t = max(0, int(t))
+        return f"{t // 60}:{t % 60:02d}"
+    try:
+        running = bool(_effect_thread and _effect_thread.is_alive() and not _effect_stop.is_set())
+        if running and _effect_name == "sequence" and SEQ_NOW.get("seq"):
+            return f"🎻 {SEQ_NOW['title']} · {mmss(time.time() - SEQ_NOW['start_at'])} / {mmss(SEQ_NOW['seq']['duration'])}"
+        if running and _effect_name == "songsync":
+            return f"🎶 {SONG.get('title') or 'Song from the phone'}"
+        if PARTY_NOW.get("theme"):
+            t = PARTY_NOW["theme"]
+            name = "Christmas" if t == "christmas" else "Party" if t == "random" else t.title()
+            return f"▶ {name} · {PARTY_NOW.get('effect') or ''}".rstrip(" ·")
+        if running:
+            return f"▶ {_effect_name}"
+        if AUTOMATION.get("enabled") and _skip_active():
+            return "🌙 Tonight's show is skipped"
+        return "💤 Nothing playing"
+    except Exception:
+        return "PrismLume"
+
+
+def _tray_next():
+    """Second line: the next time the lights switch on or off by themselves."""
+    try:
+        ev = _next_events()
+        if not ev:
+            return ""
+        e = ev[0]
+        when = time.strftime("%I:%M %p", time.localtime(e["at"])).lstrip("0")
+        if time.localtime(e["at"]).tm_yday != time.localtime().tm_yday:
+            when = "tomorrow " + when
+        return ("🌇 On " if e["kind"] == "on" else "🌙 Off ") + when + f"  ({e['label']})"
+    except Exception:
+        return ""
+
+
+def _tray_stop():
+    SONG.update(duration=0.0)
+    _before_song["show"] = False
+    _party_stop.set()
+    _effect_stop.set()
+
+
+def _tray_all(on):
+    if not on:
+        _tray_stop()
+    elif _is_night() is False:
+        _mark_manual("tray")
+    for ip in LAN_MAP.values():
+        lan_turn(ip, on)
+
+
+def _tray_update():
+    with app.test_request_context("/api/update/apply", method="POST"):
+        api_update_apply()
+
+
+def _open_path(path):
+    try:
+        os.startfile(path)                      # Windows: Explorer / the default text editor
+    except Exception as e:
+        _log(f"tray: couldn't open {path} ({e})")
+
+
 def _run_tray(port):
     import pystray
     from PIL import Image
@@ -4497,19 +4624,58 @@ def _run_tray(port):
         img = Image.open(ip).convert("RGBA")
     except Exception:
         img = Image.new("RGBA", (64, 64), (107, 140, 255, 255))
+    M = pystray.MenuItem
+
+    def act(fn, label):
+        def run(icon, item):
+            try:
+                fn()
+                _log(f"tray: {label}")
+            except Exception as e:
+                _log(f"tray: {label} failed ({e})")
+            icon.update_menu()
+        return run
+
     icon = pystray.Icon(
         "PrismLume",
         img,
         "PrismLume",
         menu=pystray.Menu(
-            pystray.MenuItem("Open PrismLume", lambda icon, item: _open_browser(f"http://localhost:{port}/layout"), default=True),
+            M(lambda item: _tray_now(), None, enabled=False),
+            M(lambda item: _tray_next(), None, enabled=False, visible=lambda item: bool(_tray_next())),
             pystray.Menu.SEPARATOR,
-            pystray.MenuItem("Start with Windows", _toggle_autostart,
-                             checked=lambda item: bool(SETTINGS.get("autostart"))),
+            M("🎄 Start Christmas", act(lambda: (_effect_stop.set(), _start_party("christmas")), "start Christmas"),
+              visible=lambda item: "christmas" in PARTY_THEMES),
+            M(lambda item: f"▶ Resume {_last_show_label() or 'last show'}", act(_resume_last, "resume"),
+              visible=lambda item: not (_anything_playing() or _show_running()) and bool(_last_show_label())),
+            M("⏹ Stop show", act(_tray_stop, "stop"), visible=lambda item: _anything_playing() or _show_running()),
+            M("💡 All lights on", act(lambda: _tray_all(True), "all on")),
+            M("⚫ All lights off", act(lambda: _tray_all(False), "all off")),
+            M("🌙 Skip tonight's show", act(lambda: _set_skip_tonight(not _skip_active()), "skip tonight"),
+              checked=lambda item: _skip_active(), visible=lambda item: bool(AUTOMATION.get("enabled"))),
             pystray.Menu.SEPARATOR,
-            pystray.MenuItem("Quit", lambda icon, item: (icon.stop(), _quit_on_purpose())),
+            M("Open PrismLume", lambda icon, item: _open_browser(f"http://localhost:{port}/layout"), default=True),
+            M("🎼 Show Studio", lambda icon, item: _open_browser(f"http://localhost:{port}/studio")),
+            M(lambda item: f"⬆ Update to {_bg.get('update_ver')}", act(_tray_update, "update"),
+              visible=lambda item: _can_self_update() and _parse_ver(_bg.get("update_ver") or "") > _parse_ver(VERSION)),
+            pystray.Menu.SEPARATOR,
+            M("📂 Open PrismLume folder", lambda icon, item: _open_path(BASE_DIR)),
+            M("📜 Open log", lambda icon, item: _open_path(os.path.join(BASE_DIR, "prismlume.log"))),
+            M("Start with Windows", _toggle_autostart, checked=lambda item: bool(SETTINGS.get("autostart"))),
+            M(f"Quit  (v{VERSION})", lambda icon, item: (icon.stop(), _quit_on_purpose())),
         ),
     )
+
+    def refresh():
+        # keep "what's playing" (menu and hover tooltip) current
+        while True:
+            time.sleep(3)
+            try:
+                icon.title = ("PrismLume — " + _tray_now())[:120]
+                icon.update_menu()
+            except Exception:
+                pass
+    threading.Thread(target=refresh, daemon=True).start()
     icon.run()
 
 

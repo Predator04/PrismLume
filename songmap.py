@@ -94,7 +94,7 @@ def analyse(x):
     loud = loud / (np.percentile(loud, 98) + 1e-9)
     smooth = np.convolve(loud, np.ones(16) / 16, mode="same")            # ~4 s
     change = np.abs(np.convolve(np.diff(smooth, prepend=smooth[0]), np.ones(4) / 4, mode="same"))
-    bounds, last = [0.0], 0.0
+    bounds = [0.0]
     for k in np.argsort(-change):
         t = k * step
         if change[k] < 0.012:
