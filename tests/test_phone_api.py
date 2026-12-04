@@ -38,6 +38,8 @@ def one_sweep(app_module, monkeypatch):
     A._offline_alerted.clear()
     monkeypatch.setattr(A, "_on_bulb_back", lambda ip: None)
     monkeypatch.setattr(A.time, "sleep", lambda s: (_ for _ in ()).throw(SystemExit))
+    # these tests are about the 5-minute rule; alerts are on (a show is running), whatever the time
+    monkeypatch.setattr(A, "_offline_alerts_on", lambda: True)
     return A
 
 
