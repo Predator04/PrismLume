@@ -4118,8 +4118,14 @@ def _write_heartbeat(state=None):
         path = _heartbeat_path()
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"pid": os.getpid(), "ts": time.time(), "port": RUNNING_PORT, "state": state}, f)
-        os.replace(tmp, path)
+            json.dump({"pid": os.getpid(), "ts": time.time(), "port": RUNNING_PORT, "state": state,
+                       "version": VERSION}, f)
+        for _ in range(5):                      # the watchdog may be reading it this instant
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                time.sleep(0.1)
     except Exception:
         pass
 
@@ -4131,12 +4137,27 @@ def _quit_on_purpose():
     os._exit(0)
 
 
+def _watchdog_alive():
+    try:
+        with open(os.path.join(BASE_DIR, "watchdog.lock"), encoding="utf-8") as f:
+            return _pid_alive(f.read().strip())
+    except Exception:
+        return False
+
+
 def _heartbeat_loop():
+    beats = 0
     while True:
         try:
             _write_heartbeat()
         except Exception:
             pass
+        beats += 1
+        if beats % 12 == 0 and _hb_state == "running" and not _watchdog_alive():
+            try:
+                _spawn_watchdog()       # none running (or an older one stepped aside after an update)
+            except Exception:
+                pass
         try:
             time.sleep(5)
         except Exception:
@@ -4286,6 +4307,49 @@ def _launch_main_app():
         return None
 
 
+_instance_handle = None
+
+
+def _claim_single_instance(wait_s=10.0):
+    """Only one PrismLume per data folder. Waits a little (a restart or update may still be
+    closing the old copy). False if another copy keeps running."""
+    global _instance_handle
+    import hashlib
+    tag = hashlib.sha1(os.path.abspath(BASE_DIR).lower().encode()).hexdigest()[:16]
+    if os.name == "nt":
+        try:
+            import ctypes
+            k = ctypes.windll.kernel32
+            k.CreateMutexW.restype = ctypes.c_void_p
+            h = k.CreateMutexW(None, False, f"Local\\PrismLume-{tag}")
+            if not h:
+                return True                     # can't tell: don't block startup
+            r = k.WaitForSingleObject(ctypes.c_void_p(h), int(wait_s * 1000))
+            if r in (0, 0x80):                  # ours (0x80: the last owner exited without releasing)
+                _instance_handle = h
+                return True
+            k.CloseHandle(ctypes.c_void_p(h))
+            return False
+        except Exception:
+            return True
+    try:
+        import fcntl
+        f = open(os.path.join(BASE_DIR, "prismlume.instance"), "w")
+        end = time.time() + wait_s
+        while True:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                _instance_handle = f
+                return True
+            except OSError:
+                if time.time() >= end:
+                    f.close()
+                    return False
+                time.sleep(0.5)
+    except Exception:
+        return True
+
+
 def _spawn_watchdog():
     """Fire-and-forget: ensure a watchdog process is running. Its own lock file prevents duplicates.
     Not in Docker: the container's restart policy does this job."""
@@ -4336,6 +4400,24 @@ def _watchdog_main():
         pass
 
     import urllib.request
+
+    def read_heartbeat():
+        for _ in range(4):                      # the app may be replacing the file this instant
+            try:
+                with open(_heartbeat_path(), encoding="utf-8") as f:
+                    return json.load(f)
+            except Exception:
+                time.sleep(0.3)
+        return None
+
+    def answering(port):
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{int(port)}/ping", timeout=3) as r:
+                return r.status == 200 and b"prismlume" in r.read(200)
+        except Exception:
+            return False
+
+    last_good = {}                              # pid/port from the last heartbeat we could read
     http_fail_streak = 0
     recent_launches = []   # timestamps of our recent (re)launches
     consecutive_rapid = 0
@@ -4345,12 +4427,19 @@ def _watchdog_main():
     while True:
         try:
             now = time.time()
-            hb = None
-            try:
-                with open(_heartbeat_path(), encoding="utf-8") as f:
-                    hb = json.load(f)
-            except Exception:
-                hb = None
+            hb = read_heartbeat()
+            if hb:
+                last_good = {"pid": hb.get("pid"), "port": hb.get("port")}
+                if hb.get("version") and hb["version"] != VERSION:
+                    _log(f"watchdog: PrismLume is now {hb['version']} — this {VERSION} watchdog hands over")
+                    try:
+                        with open(lock_path, encoding="utf-8") as f:
+                            mine = f.read().strip() == str(os.getpid())
+                        if mine:
+                            os.remove(lock_path)
+                    except OSError:
+                        pass
+                    return 0
 
             age = (now - float(hb["ts"])) if (hb and "ts" in hb) else None
             pid = hb.get("pid") if hb else None
@@ -4375,8 +4464,16 @@ def _watchdog_main():
 
             if not fresh:
                 if not in_grace:
-                    need_restart = True
-                    reason = "heartbeat missing" if age is None else f"heartbeat stale ({int(age)}s)"
+                    pid0 = pid or last_good.get("pid")
+                    port0 = port or last_good.get("port")
+                    if (pid0 and _pid_alive(pid0)) and (not port0 or answering(port0)):
+                        # the app is running and answering: a heartbeat hiccup, not a crash
+                        if not last_good.get("noted"):
+                            _log("watchdog: heartbeat unreadable, but PrismLume is running and answering — leaving it alone")
+                            last_good["noted"] = True
+                    else:
+                        need_restart = True
+                        reason = "heartbeat missing" if age is None else f"heartbeat stale ({int(age)}s)"
             else:
                 # HTTP health check — 3 consecutive failures = HTTP thread hung
                 if port:
@@ -4702,6 +4799,17 @@ if __name__ == "__main__":
     try:
         for _w in _STARTUP_WARNINGS:
             _log("warning: " + _w)
+        # one PrismLume at a time: a second copy would run its own show on the same bulbs
+        if not _claim_single_instance():
+            _log("another PrismLume is already running — not starting a second copy")
+            try:
+                with open(_heartbeat_path(), encoding="utf-8") as _f:
+                    _other = json.load(_f).get("port")
+            except Exception:
+                _other = SETTINGS.get("port")
+            if _other and not os.environ.get("PRISMLUME_NO_BROWSER"):
+                _open_browser(f"http://localhost:{_other}/layout")
+            sys.exit(0)
         # port: PORT environment variable > ⚙️ Settings > first free port from 8813
         _port = int(os.environ.get("PORT", "0") or "0")
         if _port <= 0 and SETTINGS.get("port"):

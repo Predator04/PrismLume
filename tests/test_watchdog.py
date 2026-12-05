@@ -25,7 +25,8 @@ def wd(app_module, monkeypatch, data_dir):
 
         def fake_sleep(s):
             calls["n"] += 1
-            raise SystemExit
+            if s >= 1:                 # the 15 s loop pause ends the run; short retries pass
+                raise SystemExit
         monkeypatch.setattr(A.time, "sleep", fake_sleep)
         try:
             return A._watchdog_main()
@@ -43,11 +44,53 @@ def wd(app_module, monkeypatch, data_dir):
     return A, launched, run_once, beat
 
 
+DEAD_PID = 4_000_000                   # no process has this id
+
+
 def test_a_dead_app_gets_relaunched(wd):
     A, launched, run_once, beat = wd
-    beat(age=120)                      # no heartbeat for 2 minutes
+    beat(age=120, pid=DEAD_PID)        # no heartbeat for 2 minutes and the process is gone
     run_once()
     assert len(launched) == 1
+
+
+def test_a_running_app_is_never_doubled_up(wd, monkeypatch):
+    """Dec 5: the watchdog misread the heartbeat once and started a second PrismLume."""
+    A, launched, run_once, beat = wd
+    beat(age=120)                      # heartbeat looks stale, but the process is alive...
+    run_once()
+    assert launched == []              # ...so it's left alone
+
+
+def test_an_unreadable_heartbeat_and_no_known_app_restarts_it(wd, data_dir):
+    import os
+    A, launched, run_once, beat = wd
+    with open(os.path.join(data_dir, "heartbeat.txt"), "w") as f:
+        f.write("{half a heart")       # torn / unreadable
+    run_once()                          # no pid known at all, nothing to compare: restart is fair
+    assert len(launched) == 1
+
+
+def test_an_old_watchdog_hands_over_after_an_update(wd, data_dir):
+    import json, os
+    A, launched, run_once, beat = wd
+    with open(os.path.join(data_dir, "heartbeat.txt"), "w") as f:
+        json.dump({"pid": os.getpid(), "ts": time.time(), "port": None, "state": "running", "version": "99.0.0"}, f)
+    assert run_once() == 0             # exits so the app can start a current watchdog
+    assert launched == []
+
+
+def test_only_one_copy_can_run(app_module, monkeypatch, tmp_path):
+    A = app_module
+    monkeypatch.setattr(A, "BASE_DIR", str(tmp_path))
+    monkeypatch.setattr(A, "_instance_handle", None)
+    assert A._claim_single_instance(wait_s=0.2) is True       # first copy gets it
+    import subprocess, sys
+    code = ("import sys,os; sys.path.insert(0, %r); os.environ['PRISMLUME_DATA_DIR']=%r; import app; "
+            "app.BASE_DIR=%r; print(app._claim_single_instance(wait_s=0.3))") % (
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))), str(tmp_path), str(tmp_path))
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60).stdout.strip()
+    assert out.splitlines()[-1] == "False"                     # a second copy is refused
 
 
 def test_a_healthy_app_is_left_alone(wd):
