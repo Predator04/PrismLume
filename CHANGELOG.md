@@ -2,6 +2,13 @@
 
 What's new in each PrismLume release. The Windows app shows a banner when a new version is out, and **Update now** installs it.
 
+## [2.33.1] - 2026-12-05
+### Fixed
+- **Two PrismLumes could run at once.** If the watchdog briefly couldn't read PrismLume's heartbeat, it started a second copy, which ran its own show on the same bulbs. Now:
+  - only one PrismLume can run at a time; a second copy opens the running one's dashboard and exits;
+  - the watchdog first checks that PrismLume is really gone, and leaves it alone if it's running and answering;
+  - after an update, an older watchdog hands over to a current one.
+
 ## [2.33.0] - 2026-12-04
 ### Added
 - **A much better right-click menu on the tray icon.**
