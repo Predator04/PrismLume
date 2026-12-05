@@ -23,8 +23,8 @@ from flask import Flask, jsonify, request, session, render_template_string
 app = Flask(__name__)
 
 API_BASE = "https://developer-api.govee.com"
-VERSION = "2.33.0"
-BUILD_DATE = "2026-12-04"
+VERSION = "2.33.1"
+BUILD_DATE = "2026-12-05"
 
 # config/data dir vs bundled resource dir (PyInstaller onefile + Docker friendly)
 if getattr(sys, "frozen", False):
